@@ -95,26 +95,31 @@ jobs:
             if auval -v aufx LpsS RlnM; then exit 0; fi
           done
           exit 1
-  validate-installed-au:
+  compare-au:
     if: ${{ contains(github.event.head_commit.message, '[au-check]') }}
     runs-on: macos-15-intel
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           name: ibenji-sauce-macOS-universal
+          path: baseline
           run-id: 51857266727
           github-token: ${{ github.token }}
-      - name: Validate the packaged Audio Unit
+      - uses: actions/download-artifact@v4
+        with:
+          name: ibenji-sauce-macOS-universal
+          path: candidate
+          run-id: 51860947472
+          github-token: ${{ github.token }}
+      - name: Compare one and three windows with identical input
         run: |
-          folder="$HOME/Library/Audio/Plug-Ins/Components"
-          mkdir -p "$folder"
-          ditto -x -k "ibenji sauce.component.zip" "$folder"
-          codesign --verify --deep --strict --verbose=2 "$folder/ibenji sauce.component"
-          killall -9 AudioComponentRegistrar || true
-          sleep 4
-          for attempt in 1 2 3 4 5; do
-            auval -a | grep -i 'ibenji' || true
-            if auval -v aufx LpsS RlnM; then exit 0; fi
-            sleep 5
+          xcrun clang++ -O2 -std=c++20 -fobjc-arc -framework Cocoa -framework QuartzCore -framework Metal -framework AudioToolbox -framework AudioUnit tests/MacEditorTest.mm -o MacEditorTest
+          for dir in baseline candidate; do
+            ditto -x -k "$dir/ibenji sauce.component.zip" "$dir"
           done
-          exit 1
+          for dir in baseline candidate candidate baseline; do
+            args=()
+            if [[ "$dir" == baseline ]]; then args+=(baseline); fi
+            ./MacEditorTest "$PWD/$dir/ibenji sauce.component" "${args[@]}"
+          done
