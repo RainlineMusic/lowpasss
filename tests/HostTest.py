@@ -20,7 +20,7 @@ for i, sr in enumerate([44100, 48000, 96000, 192000, 32000, 88200, 176400, 44100
         # Some Windows hosts scan a single .vst3 PE file only.
         import tempfile
         import shutil
-        binary = Path(bundle) / "Contents" / "x86_64-win" / "lowpasss.vst3"
+        binary = Path(bundle) / "Contents" / "x86_64-win" / "ibenji sauce.vst3"
         temp = tempfile.TemporaryDirectory()
         for candidate in (binary, Path(temp.name) / binary.name):
             if candidate != binary:
@@ -34,7 +34,7 @@ for i, sr in enumerate([44100, 48000, 96000, 192000, 32000, 88200, 176400, 44100
             break
         else:
             raise
-    check(p.version == '1.0.0', 'Unexpected version')
+    check(p.version == '1.0.1', 'Unexpected version')
     check(set(p.parameters) == {'frequency_hz', 'bypass'}, 'Parameter mismatch')
     # The first render must already align, even if the host cached 44.1 kHz.
     p.bypass = True

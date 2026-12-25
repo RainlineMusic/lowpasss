@@ -6,14 +6,14 @@ namespace lowpasss {
 // The audio thread only feeds the low-rate stereo FIFO. Everything below runs
 // on the editor thread, including the time-based release when the host stops.
 class Spectrum {
-    static constexpr int fftSize = 4096, windowSize = 1600;
-    juce::dsp::FFT fft{12};
+    static constexpr int fftSize = 2048, windowSize = 768;
+    juce::dsp::FFT fft{11};
     std::array<SpectrumSample, windowSize> ring{};
     std::array<float, fftSize * 2> tmp{};
     std::array<float, windowSize> window{};
     int write = 0, remaining = 0;
     static constexpr float floorDb = -100.f;
-    float idleSamples = 0, idleTime = 0;
+    float idleTime = 0;
 
   public:
     static constexpr int points = 504;
@@ -28,36 +28,39 @@ class Spectrum {
     }
     void clear() {
         write = remaining = 0;
-        idleSamples = idleTime = 0;
+        idleTime = 0;
         ring.fill({});
         before.fill(floorDb);
         after.fill(floorDb);
     }
-    void push(SpectrumSample v) {
-        if (v.before.peak() > 1.e-7f || v.after.peak() > 1.e-7f)
-            remaining = windowSize;
-        else if (remaining > 0)
-            --remaining;
-        ring[write] = v;
-        write = (write + 1) % windowSize;
+    void forgetHistory() {
+        if (remaining)
+            ring.fill({});
+        write = remaining = 0;
     }
     bool advance(Meter &meter, float dt) {
         const auto rate = meter.rate.load();
         const int n = meter.fifo.getNumReady();
+        const bool quiet = meter.quiet.load();
         if (n > 0) {
             const auto slots = meter.fifo.read(n);
-            slots.forEach([&](int i) { push(meter.samples[i]); });
-            idleSamples = idleTime = 0;
-        } else if (remaining && (idleTime += dt) > meter.grace.load()) {
-            idleSamples += dt * rate;
-            while (idleSamples >= 1.f) {
-                idleSamples -= 1.f;
-                push({});
+            if (!quiet) {
+                slots.forEach([&](int i) {
+                    ring[write] = meter.samples[i];
+                    write = (write + 1) % windowSize;
+                });
+                remaining = windowSize;
             }
+            idleTime = 0;
+        } else if (!quiet && remaining && (idleTime += dt) <= meter.grace.load()) {
+            // Hold between host blocks. Never age an old FFT through silence.
+            return false;
         }
+        if (quiet || n == 0)
+            forgetHistory();
         bool redraw = false;
-        const float attack = 1.f - std::exp(-dt / .030f);
-        const float release = 1.f - std::exp(-dt / .225f);
+        const float attack = 1.f - std::exp(-dt / .022f);
+        const float release = 1.f - std::exp(-dt / .100f);
         for (int trace = 0; trace < 2; ++trace) {
             Trace power{};
             if (remaining) {
@@ -95,7 +98,7 @@ class Spectrum {
                 const float delta = target - current;
                 if (std::abs(delta) > .02f) {
                     redraw |= current > -88.f || target > -88.f;
-                    current += delta > 0 ? delta * attack : std::max(-52.f * dt, delta * release);
+                    current += delta > 0 ? delta * attack : std::max(-(remaining ? 98.f : 190.f) * dt, delta * release);
                 } else
                     current = target;
             }

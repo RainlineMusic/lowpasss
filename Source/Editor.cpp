@@ -144,24 +144,13 @@ class Editor final : public juce::AudioProcessorEditor, private juce::Timer {
             juce::Graphics::ScopedSaveState save(g);
             g.reduceClipRegion(graph.expanded(2).toNearestInt());
             juce::Path curve;
-            for (int i = 0; i <= points; ++i) {
-                const float u = float(i) / points;
-                const float f = Spectrum::hzAt(u);
-                // Anti-alias the join between the two design segments on the log plot.
-                float db = 20 * std::log10(nominal(f, hz));
-                if (f > .43f * hz && f < .58f * hz) {
-                    const float w = smooth((f / hz - .43f) / .15f);
-                    const float low = -3.0103f + 27.f * std::log2(f / hz);
-                    const float knee =
-                        -20.f * std::log10(1.f + .41421356237f * std::pow(hz / f, 6.20985311563f));
-                    db = low + w * (knee - low);
-                }
-                const float yy = yDb(db);
-                if (i == 0)
-                    curve.startNewSubPath(graph.getX(), yy);
-                else
-                    curve.lineTo(graph.getX() + u * graph.getWidth(), yy);
-            }
+            // One straight 27 dB/oct segment, tangent to the rounded passband.
+            curve.startNewSubPath(graph.getX(), yDb(-3.0103f + 27.f * std::log2(5.f / hz)));
+            curve.lineTo(x, y);
+            const float dx = graph.getWidth() * std::log(2.f) / std::log(24.f);
+            for (float xx = x + 1; xx < right; xx += 1)
+                curve.lineTo(xx, yDb(-3.0103f * std::exp(-27.f * (xx - x) / (dx * 3.0103f))));
+            curve.lineTo(right, yDb(-3.0103f * std::exp(-27.f * (right - x) / (dx * 3.0103f))));
             g.setColour(grey(0, .27f + .21f * enabled));
             g.strokePath(curve, Stroke(3.35f, Stroke::curved));
             g.setColour(grey(253, .28f + .68f * enabled));
@@ -205,7 +194,7 @@ class Editor final : public juce::AudioProcessorEditor, private juce::Timer {
         setResizeLimits(640, 360, 1920, 1080);
         setSize((int)width, (int)height);
         setWantsKeyboardFocus(true);
-        setTitle("lowpasss");
+        setTitle("ibenji sauce");
         enabled = p.bypass->get() ? 0.f : 1.f;
         generation = p.meter.generation.load();
         discardQueue();
@@ -240,7 +229,7 @@ class Editor final : public juce::AudioProcessorEditor, private juce::Timer {
         if (changed) {
             generation = gen;
             discardQueue();
-            spectrum.clear();
+            spectrum.forgetHistory();
         }
         changed |= spectrum.advance(p.meter, dt);
         auto ease = [&](float &v, bool on) {
@@ -265,7 +254,7 @@ class Editor final : public juce::AudioProcessorEditor, private juce::Timer {
         g.addTransform(juce::AffineTransform::scale(scale()));
         const float hz = p.frequency->get(), x = xHz(hz);
         paintGrid(g, labelAt(x));
-        text(g, "lowpasss", {29, 10, 188, 47}, 35.5f, 248, juce::Justification::centredLeft, brand, -.028f);
+        text(g, "ibenji sauce", {29, 10, 260, 47}, 35.5f, 248, juce::Justification::centredLeft, brand, -.028f);
         if (enabled < .5f)
             text(g, "BYPASS", {791, 20, 88, 32}, 14.6f, 153, juce::Justification::centredRight, regular,
                  .10f);

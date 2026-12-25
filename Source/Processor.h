@@ -17,7 +17,9 @@ struct Meter {
     std::atomic<unsigned> generation{0};
     int decimation = 48, phase = 0;
     float alpha = 0;
-    bool active = false;
+    std::atomic<bool> quiet{true};
+    bool active = false, playing = false;
+    int silence = 0, quietThreshold = 0;
     std::array<Pair, 2 * stages> filter{};
     void prepare(double sr);
     void feed(Pair dry, Pair wet) noexcept;
@@ -29,7 +31,7 @@ class Processor final : public juce::AudioProcessor {
     juce::AudioParameterFloat *frequency;
     juce::AudioParameterBool *bypass;
     Meter meter;
-    const juce::String getName() const override { return "lowpasss"; }
+    const juce::String getName() const override { return "ibenji sauce"; }
     bool acceptsMidi() const override { return false; }
     bool producesMidi() const override { return false; }
     bool isMidiEffect() const override { return false; }

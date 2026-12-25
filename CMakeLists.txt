@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.22)
 if(CMAKE_HOST_APPLE AND NOT CMAKE_OSX_DEPLOYMENT_TARGET)
     set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "Minimum macOS version" FORCE)
 endif()
-project(lowpasss VERSION 1.0.0 LANGUAGES C CXX)
+project(lowpasss VERSION 1.0.1 LANGUAGES C CXX)
 if(MSVC)
     # Hosts may already have loaded a different version of the shared runtime.
     set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
@@ -35,7 +35,7 @@ juce_add_plugin(lowpasss
     BUNDLE_ID com.rainlinemusic.lowpasss
     PLUGIN_MANUFACTURER_CODE RlnM
     PLUGIN_CODE LpsS
-    PRODUCT_NAME "lowpasss"
+    PRODUCT_NAME "ibenji sauce"
     FORMATS ${formats}
     VST3_CATEGORIES Fx Filter
     COPY_PLUGIN_AFTER_BUILD FALSE)

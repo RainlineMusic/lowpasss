@@ -1,4 +1,4 @@
-name: Build lowpasss
+name: Build ibenji sauce
 on: [push, workflow_dispatch]
 permissions:
   contents: read
@@ -12,19 +12,19 @@ jobs:
       - run: ctest --test-dir build -C Release --output-on-failure
       - run: cmake --build build --config Release --target lowpasss_VST3 --parallel 3
       - name: Include font licence
-        run: Copy-Item Assets/OFL.txt build/lowpasss_artefacts/Release/VST3/lowpasss.vst3/Contents/Resources/
+        run: Copy-Item Assets/OFL.txt "build/lowpasss_artefacts/Release/VST3/ibenji sauce.vst3/Contents/Resources/"
       - uses: actions/upload-artifact@v4
         with:
-          name: lowpasss-Windows-x64
+          name: ibenji-sauce-Windows-x64
           path: build/lowpasss_artefacts/Release/VST3/*.vst3/**
           if-no-files-found: error
       - run: cmake --build build --config Release --target vst_test
-      - run: build/Release/vst_test.exe build/lowpasss_artefacts/Release/VST3/lowpasss.vst3/Contents/x86_64-win/lowpasss.vst3
+      - run: build/Release/vst_test.exe "build/lowpasss_artefacts/Release/VST3/ibenji sauce.vst3/Contents/x86_64-win/ibenji sauce.vst3"
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
       - run: python -m pip install numpy==2.2.6 pedalboard==0.9.26
-      - run: python tests/HostTest.py build/lowpasss_artefacts/Release/VST3/lowpasss.vst3
+      - run: python tests/HostTest.py "build/lowpasss_artefacts/Release/VST3/ibenji sauce.vst3"
   mac:
     runs-on: macos-15
     steps:
@@ -37,8 +37,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          for bundle in build/lowpasss_artefacts/Release/{VST3/lowpasss.vst3,AU/lowpasss.component}; do
-            binary="$bundle/Contents/MacOS/lowpasss"
+          for bundle in build/lowpasss_artefacts/Release/{VST3/"ibenji sauce".vst3,AU/"ibenji sauce".component}; do
+            binary="$bundle/Contents/MacOS/ibenji sauce"
             lipo "$binary" -verify_arch arm64 x86_64
             plutil -extract LSMinimumSystemVersion raw "$bundle/Contents/Info.plist"
             otool -L "$binary" > links.txt
@@ -54,17 +54,17 @@ jobs:
         id: pack
         run: |
           cd build/lowpasss_artefacts/Release
-          ditto -c -k --sequesterRsrc --keepParent VST3/lowpasss.vst3 lowpasss.vst3.zip
-          ditto -c -k --sequesterRsrc --keepParent AU/lowpasss.component lowpasss.component.zip
+          ditto -c -k --sequesterRsrc --keepParent "VST3/ibenji sauce.vst3" "ibenji sauce.vst3.zip"
+          ditto -c -k --sequesterRsrc --keepParent "AU/ibenji sauce.component" "ibenji sauce.component.zip"
       - uses: actions/upload-artifact@v4
         with:
-          name: lowpasss-macOS-universal
+          name: ibenji-sauce-macOS-universal
           path: build/lowpasss_artefacts/Release/*.zip
           if-no-files-found: error
       - name: Exercise AU editor lifecycle and Metal layer
         run: |
           xcrun clang++ -arch arm64 -arch x86_64 -std=c++20 -fobjc-arc -framework Cocoa -framework QuartzCore -framework Metal -framework AudioToolbox -framework AudioUnit tests/MacEditorTest.mm -o MacEditorTest
-          au="$PWD/build/lowpasss_artefacts/Release/AU/lowpasss.component"
+          au="$PWD/build/lowpasss_artefacts/Release/AU/ibenji sauce.component"
           ./MacEditorTest "$au"
           if /usr/bin/arch -x86_64 /usr/bin/true 2>/dev/null; then
             echo "Testing x86_64 AU in Rosetta"
@@ -78,13 +78,13 @@ jobs:
           python-version: '3.12'
       - run: python -m pip install numpy==2.2.6 pedalboard==0.9.26
         if: ${{ !cancelled() && steps.pack.outcome == 'success' }}
-      - run: python tests/HostTest.py build/lowpasss_artefacts/Release/VST3/lowpasss.vst3
+      - run: python tests/HostTest.py "build/lowpasss_artefacts/Release/VST3/ibenji sauce.vst3"
         if: ${{ !cancelled() && steps.pack.outcome == 'success' }}
       - name: Validate AU
         if: ${{ !cancelled() && steps.pack.outcome == 'success' }}
         run: |
           mkdir -p "$HOME/Library/Audio/Plug-Ins/Components"
-          ditto build/lowpasss_artefacts/Release/AU/lowpasss.component "$HOME/Library/Audio/Plug-Ins/Components/lowpasss.component"
+          ditto "build/lowpasss_artefacts/Release/AU/ibenji sauce.component" "$HOME/Library/Audio/Plug-Ins/Components/ibenji sauce.component"
           for attempt in 1 2 3 4 5; do
             if auval -v aufx LpsS RlnM; then exit 0; fi
             sleep 3

@@ -17,6 +17,9 @@ void Processor::reset() {
     cut.reset();
     meter.filter = {};
     meter.phase = 0;
+    meter.active = false;
+    meter.quiet.store(true);
+    meter.generation.fetch_add(1);
 }
 bool Processor::isBusesLayoutSupported(const BusesLayout &b) const {
     const auto &out = b.getMainOutputChannelSet();
@@ -26,6 +29,9 @@ bool Processor::isBusesLayoutSupported(const BusesLayout &b) const {
 void Meter::prepare(double sr) {
     filter = {};
     phase = 0;
+    active = playing = false;
+    quiet.store(true);
+    quietThreshold = std::max(1, int(sr * .001));
     decimation = std::max(1, (int)std::round(sr / 2400));
     rate.store((float)(sr / decimation));
     alpha = 1 - std::exp(-2.f * juce::MathConstants<float>::pi * poleHz / (float)sr);
@@ -46,7 +52,7 @@ void Processor::prepareToPlay(double sr, int blockSize) {
         sr = 44100.;
     cut.prepare(sr);
     meter.prepare(sr);
-    meter.grace.store(std::clamp(float(1.6 * blockSize / sr), .15f, .8f));
+    meter.grace.store(std::clamp(float(1.35 * blockSize / sr), .035f, .32f));
     meter.generation.fetch_add(1);
     setLatencySamples(cut.latency());
 }
@@ -60,7 +66,17 @@ void Processor::run(juce::AudioBuffer<float> &b, bool off) {
     auto *r = b.getNumChannels() > 1 ? b.getWritePointer(1) : nullptr;
     const float hz = frequency->get();
     const bool visible = meter.watching.load(std::memory_order_relaxed);
-    if (visible && !meter.active) {
+    bool stopped = false;
+    if (visible) {
+        if (auto* head = getPlayHead()) {
+            if (const auto info = head->getPosition()) {
+                stopped = meter.playing && !info->getIsPlaying();
+                meter.playing = info->getIsPlaying();
+            }
+        }
+    }
+    if (visible && (!meter.active || stopped)) {
+        meter.silence = meter.quietThreshold;
         meter.filter = {};
         meter.phase = 0;
     }
@@ -72,8 +88,15 @@ void Processor::run(juce::AudioBuffer<float> &b, bool off) {
         l[i] = y.l;
         if (r)
             r[i] = y.r;
-        if (visible)
+        if (visible) {
+            meter.silence = input.peak() > 1.e-7f ? 0 : std::min(meter.quietThreshold, meter.silence + 1);
             meter.feed(dry, y);
+        }
+    }
+    if (visible && b.getNumSamples() > 0) {
+        meter.quiet.store(stopped || meter.silence >= meter.quietThreshold);
+        if (stopped)
+            meter.generation.fetch_add(1);
     }
 }
 void Processor::getStateInformation(juce::MemoryBlock &b) {
