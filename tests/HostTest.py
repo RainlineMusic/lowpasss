@@ -34,7 +34,7 @@ for i, sr in enumerate([44100, 48000, 96000, 192000, 32000, 88200, 176400, 44100
             break
         else:
             raise
-    check(p.version == '1.0.2', 'Unexpected version')
+    check(p.version == ('1.0.3' if sys.platform == 'darwin' else '1.0.2'), 'Unexpected version')
     check(set(p.parameters) == {'frequency_hz', 'bypass'}, 'Parameter mismatch')
     # The first render must already align, even if the host cached 44.1 kHz.
     p.bypass = True

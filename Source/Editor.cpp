@@ -5,6 +5,11 @@
 #endif
 
 namespace lowpasss {
+#if JUCE_MAC
+struct MacPlot;
+void removePlot(MacPlot*);
+bool updatePlot(MacPlot*&, void*, float, float, float, float, const float*, const float*, int, bool);
+#endif
 namespace {
 using Rect = juce::Rectangle<float>;
 using Point = juce::Point<float>;
@@ -35,6 +40,20 @@ class Editor final : public juce::AudioProcessorEditor, private juce::Timer {
     juce::OpenGLContext gl;
 #endif
     Spectrum spectrum;
+#if JUCE_MAC
+    MacPlot* plot = nullptr;
+    bool layered = false;
+    inline static int openEditors = 0;
+    double analysedAt = 0;
+    bool present(bool changed) {
+        auto* peer = getPeer();
+        if (!peer) return false;
+        auto& root = peer->getComponent();
+        auto r = root.getLocalArea(this, graph * scale());
+        return updatePlot(plot, peer->getNativeHandle(), r.getX(), r.getY(), r.getWidth(), r.getHeight(),
+                          spectrum.before.data(), spectrum.after.data(), points+1, changed);
+    }
+#endif
     unsigned generation = 0;
     bool dragging = false, pressed = false, powerHot = false, lineHot = false;
     float startX = 0, startValue = 0;
@@ -167,12 +186,14 @@ class Editor final : public juce::AudioProcessorEditor, private juce::Timer {
         fade.addColour(.74, grey(176, output ? .065f : .032f));
         g.setGradientFill(fade);
         g.fillPath(fill);
+       #if !JUCE_MAC
         if (output) {
             for (float w : {13.f, 8.f, 4.5f, 2.7f}) {
                 g.setColour(grey(240, w > 6 ? .022f : .055f));
                 g.strokePath(edge, Stroke(w, Stroke::curved));
             }
         }
+       #endif
         g.setColour(grey(output ? 246 : 137));
         g.strokePath(edge, Stroke(output ? 1.55f : 1.10f, Stroke::curved));
     }
@@ -233,7 +254,11 @@ class Editor final : public juce::AudioProcessorEditor, private juce::Timer {
             curve.startNewSubPath(graph.getX(), yDb(-3.0103f + 27.f * std::log2(5.f / hz)));
             curve.lineTo(x, y);
             const float dx = graph.getWidth() * std::log(2.f) / std::log(24.f);
+           #if JUCE_MAC
+            for (float xx = x + 3; xx < std::min(right, x + 240.f); xx += 3)
+           #else
             for (float xx = x + 1; xx < right; xx += 1)
+           #endif
                 curve.lineTo(xx, yDb(-3.0103f * std::exp(-27.f * (xx - x) / (dx * 3.0103f))));
             curve.lineTo(right, yDb(-3.0103f * std::exp(-27.f * (right - x) / (dx * 3.0103f))));
             g.setColour(grey(0, .27f + .21f * enabled));
@@ -308,7 +333,12 @@ class Editor final : public juce::AudioProcessorEditor, private juce::Timer {
         gl.attachTo(*this);
 #endif
         p.meter.watching.store(true);
+       #if JUCE_MAC
+        ++openEditors;
+        startTimerHz(60);
+       #else
         startTimerHz(45);
+       #endif
     }
     void resized() override {
         if (editing) positionInput();
@@ -323,6 +353,10 @@ class Editor final : public juce::AudioProcessorEditor, private juce::Timer {
         input.onFocusLost = nullptr;
         saveWidth();
         stopTimer();
+       #if JUCE_MAC
+        --openEditors;
+        removePlot(plot);
+       #endif
         p.meter.watching.store(false);
 #if !JUCE_MAC
         gl.detach();
@@ -337,6 +371,14 @@ class Editor final : public juce::AudioProcessorEditor, private juce::Timer {
         const float dt = lastTime > 0 ? std::clamp(float((time - lastTime) * .001), .001f, .12f) : 1.f / 45;
         lastTime = time;
         syncWidth(time * .001);
+       #if JUCE_MAC
+        if (!isShowing()) {
+            discardQueue();
+            spectrum.clear();
+            analysedAt = 0;
+            return;
+        }
+       #endif
         advance(dt);
     }
     void advance(float dt) {
@@ -347,7 +389,22 @@ class Editor final : public juce::AudioProcessorEditor, private juce::Timer {
             discardQueue();
             spectrum.forgetHistory();
         }
+       #if JUCE_MAC
+        // Rate-limit analysis, never mouse handling. A slow host drops
+        // display frames rather than queuing an additional paint per window.
+        const auto now = juce::Time::getMillisecondCounterHiRes() * .001;
+        const double period = openEditors > 1 ? .029 : .014;
+        if (changed || now - analysedAt >= period) {
+            const auto elapsed = float(std::clamp(now - analysedAt, .001, .12));
+            const bool fresh = spectrum.advance(p.meter, analysedAt ? elapsed : dt);
+            analysedAt = now;
+            const bool visible = present(fresh || changed || !layered);
+            changed = changed || visible != layered || (!visible && fresh);
+            layered = visible;
+        }
+       #else
         changed |= spectrum.advance(p.meter, dt);
+       #endif
         auto ease = [&](float &v, bool on) {
             const float target = on ? 1.f : 0.f;
             if (v == target)
@@ -376,8 +433,13 @@ class Editor final : public juce::AudioProcessorEditor, private juce::Timer {
             text(g, "BYPASS", {791, 20, 88, 32}, 14.6f, 153, juce::Justification::centredRight, regular,
                  .10f);
         paintPower(g);
-        spectrumPath(g, spectrum.before, false);
-        spectrumPath(g, spectrum.after, true);
+       #if JUCE_MAC
+        if (!layered)
+       #endif
+        {
+            spectrumPath(g, spectrum.before, false);
+            spectrumPath(g, spectrum.after, true);
+        }
         paintFilter(g, hz, x);
     }
     void endDrag() {

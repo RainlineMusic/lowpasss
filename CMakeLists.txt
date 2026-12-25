@@ -2,7 +2,11 @@ cmake_minimum_required(VERSION 3.22)
 if(CMAKE_HOST_APPLE AND NOT CMAKE_OSX_DEPLOYMENT_TARGET)
     set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "Minimum macOS version" FORCE)
 endif()
-project(lowpasss VERSION 1.0.2 LANGUAGES C CXX)
+set(ibenji_version 1.0.2)
+if(CMAKE_HOST_APPLE)
+    set(ibenji_version 1.0.3)
+endif()
+project(lowpasss VERSION ${ibenji_version} LANGUAGES C CXX)
 if(MSVC)
     # Hosts may already have loaded a different version of the shared runtime.
     set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
@@ -50,6 +54,9 @@ target_link_libraries(lowpasss PRIVATE LowpasssFonts juce::juce_audio_processors
     PUBLIC juce::juce_recommended_config_flags)
 
 if(APPLE)
+    enable_language(OBJCXX)
+    target_sources(lowpasss PRIVATE Source/MacSpectrum.mm)
+    set_source_files_properties(Source/MacSpectrum.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
     # JUCE's native CAMetalLayer backend with CoreGraphics rasterisation.
     target_compile_definitions(lowpasss PUBLIC
         JUCE_COREGRAPHICS_RENDER_WITH_MULTIPLE_PAINT_CALLS=1 USE_COREGRAPHICS_RENDERING=1)

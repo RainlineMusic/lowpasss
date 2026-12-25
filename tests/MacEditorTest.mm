@@ -8,6 +8,8 @@
 #import <QuartzCore/QuartzCore.h>
 #import <Metal/Metal.h>
 #include <cstdio>
+#include <cmath>
+#include <initializer_list>
 
 @interface NSObject (LowpasssViewTest)
 - (NSView*)uiViewForAudioUnit:(AudioUnit)unit withSize:(NSSize)size;
@@ -20,6 +22,84 @@ static bool hasMetal(NSView* v) {
         if (hasMetal(child))
             return true;
     return false;
+}
+
+static CAShapeLayer* spectrum(CALayer* layer) {
+    if ([layer.name isEqualToString:@"ibenji spectrum"])
+        return (CAShapeLayer*)layer.sublayers.lastObject;
+    for (CALayer* child in layer.sublayers)
+        if (auto* found = spectrum(child)) return found;
+    return nil;
+}
+static CAShapeLayer* plotInView(NSView* v) {
+    if (auto* found=spectrum(v.layer))return found;
+    for(NSView* child in v.subviews)
+        if(auto* found=plotInView(child))return found;
+    return nil;
+}
+static OSStatus tone(void*,AudioUnitRenderActionFlags*,const AudioTimeStamp* t,UInt32,UInt32 n,AudioBufferList* b) {
+    for (unsigned k=0;k<b->mNumberBuffers;++k) {
+        auto& buf=b->mBuffers[k];
+        if (!buf.mData) return kAudio_ParamError;
+        for (unsigned i=0;i<n*buf.mNumberChannels;++i)
+            ((float*)buf.mData)[i] = .7f*std::sin((t->mSampleTime+i/buf.mNumberChannels)*.007);
+    }
+    return noErr;
+}
+static int stress(AudioComponent comp,Class cls,int count) {
+    AudioUnit units[3]{};
+    NSMutableArray<NSWindow*>* windows=[NSMutableArray array];
+    for(int k=0;k<count;k++) {
+        if(AudioComponentInstanceNew(comp,&units[k])!=noErr)return 20;
+        AURenderCallbackStruct cb{tone,nullptr};
+        if(AudioUnitSetProperty(units[k],kAudioUnitProperty_SetRenderCallback,kAudioUnitScope_Input,0,&cb,sizeof(cb))!=noErr)return 21;
+        if(AudioUnitInitialize(units[k])!=noErr)return 22;
+        id builder=[[cls alloc]init];
+        NSView* v=[builder uiViewForAudioUnit:units[k] withSize:NSMakeSize(960,540)];
+        if(!v)return 23;
+        NSWindow* w=[[NSWindow alloc]initWithContentRect:v.bounds styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:NO];
+        w.contentView=v;
+        [w setFrameOrigin:NSMakePoint(10+60*k,10+50*k)];
+        [w orderFrontRegardless];
+        [windows addObject:w];
+    }
+    AudioTimeStamp ts{};ts.mFlags=kAudioTimeStampSampleTimeValid;
+    float l[512]{},r[512]{};
+    struct Buffers{UInt32 n;AudioBuffer b[2];};
+    int changed[3]{};
+    CGPathRef paths[3]{};
+    auto start=CFAbsoluteTimeGetCurrent();
+    int frames=0;
+    for(int step=0;step<180;++step) @autoreleasepool {
+        for(int k=0;k<count;k++){
+            AudioUnitRenderActionFlags flags=0;
+            Buffers buf{2,{{1,sizeof(l),l},{1,sizeof(r),r}}};
+            auto status=AudioUnitRender(units[k],&flags,&ts,0,512,(AudioBufferList*)&buf);
+            if(status){printf("AU render status %d\n",(int)status);return 24;}
+        }
+        ts.mSampleTime+=512;
+        [[NSRunLoop currentRunLoop]runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.011]];
+        for(int k=0;k<count;k++){
+            auto path=plotInView(windows[k].contentView).path;
+            if(path && paths[k]!=path){
+                if(paths[k]) CGPathRelease(paths[k]);
+                paths[k]=CGPathRetain(path);
+                ++changed[k];
+            }
+        }
+        ++frames;
+    }
+    double elapsed=CFAbsoluteTimeGetCurrent()-start;
+    for(int k=0;k<count;k++) {
+        printf("Spectrum test: %d windows, index %d, %d paths in %.3f s, %.1f updates/s\n",count,k,changed[k],elapsed,changed[k]/elapsed);
+        if(paths[k])CGPathRelease(paths[k]);
+        if(changed[k]<3)return 25;
+        [windows[k] orderOut:nil];
+        windows[k].contentView=nil;
+        AudioUnitUninitialize(units[k]);
+        AudioComponentInstanceDispose(units[k]);
+    }
+    return 0;
 }
 
 int main(int argc, char** argv) {
@@ -64,6 +144,9 @@ int main(int argc, char** argv) {
         }
         AudioUnitUninitialize(au);
         if (AudioComponentInstanceDispose(au) != noErr) return 12;
+        for(int n : {1,3}) {
+            if (int result=stress(comp,cls,n)) return result;
+        }
         std::puts(gpu ? "AU editor opened 10 times with CAMetalLayer" :
                         "AU editor opened 10 times. No Metal device, GPU layer check skipped.");
     }

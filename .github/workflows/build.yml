@@ -29,7 +29,7 @@ jobs:
       - run: python tests/HostTest.py "build/lowpasss_artefacts/Release/VST3/ibenji sauce.vst3"
   mac:
     if: ${{ !contains(github.event.head_commit.message, '[au-check]') }}
-    runs-on: macos-15-intel
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
       - run: cmake -S . -B build -G Xcode -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 "-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64"
@@ -96,7 +96,7 @@ jobs:
           exit 1
   validate-installed-au:
     if: ${{ contains(github.event.head_commit.message, '[au-check]') }}
-    runs-on: macos-15-intel
+    runs-on: macos-15
     steps:
       - uses: actions/download-artifact@v4
         with:
