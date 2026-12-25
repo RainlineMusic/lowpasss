@@ -2,6 +2,8 @@
 #include <algorithm>
 #include <array>
 #include "KernelBank.h"
+#include "Bank12.h"
+#include "Bank36.h"
 #include <cmath>
 #include <vector>
 
@@ -18,7 +20,14 @@ inline float smooth(float x) {
     x = std::clamp(x, 0.f, 1.f);
     return x * x * (3 - 2 * x);
 }
-inline float nominal(float f, float hz) {
+// Mode indices match the persisted Slope choice. Preserve mode 1 sample-for-sample.
+inline constexpr std::array<int, 3> delayMs{35, 45, 70};
+inline int delaySamples(double rate, int mode) {
+    return static_cast<int>(std::lround((rate * delayMs[mode]) / 1000.));
+}
+inline float nominal(float f, float hz, int mode = 1) {
+    if (mode != 1)
+        return 1.f / std::sqrt(1.f + std::pow(hz / f, mode == 0 ? 4.94f : 13.f));
     const float q = hz / f;
     const float base = .41421356237f * q * q * q * q * q * q;
     const float shape = .5f * std::clamp((.9f - f / hz) / .32f, 0.f, 1.f);
@@ -29,10 +38,10 @@ inline float nominal(float f, float hz) {
 // 0.5 ms analysis frames; all full-rate samples are preserved in the dry path.
 class LowCut {
     static constexpr int capacity = 768;
-    static constexpr int delay = 87, lead = 82;
+    int delay = 87, lead = 82, mode = 1;
     static constexpr int history = 480;
     int pad = 0, padIndex = 0;
-    std::array<Pair, 92> extra{};
+    std::array<Pair, 142> extra{};
     float frameScale = 1, frequency = 0;
     int activeHistory = history;
     struct Frame {
@@ -74,7 +83,7 @@ class LowCut {
         return std::clamp((p + std::copysign(1.f, c) * x) / std::abs(c), 0.f, 1.f);
     }
 
-    std::array<float, lead + history + 1> taps{};
+    std::array<float, 132 + 560 + 1> taps{};
     // Precomputed filters live on a 2 kHz grid. Warp the requested
     // frequency for the actual integer hop, then interpolate coefficients.
     void update(float hz) {
@@ -84,12 +93,19 @@ class LowCut {
         frequency = frequency == 0 || std::abs(target - frequency) < .0002f
                         ? target
                         : frequency + .045f * (target - frequency);
-        const int row = std::min(74, int(frequency) - 5);
-        const float w = frequency - float(row + 5);
-        activeHistory = frequency >= 16 ? 280 : history;
+        const float index = mode != 2          ? frequency - 5.f
+                            : frequency < 10.f ? 4.f * (frequency - 5.f)
+                                               : frequency + 10.f;
+        const int row = std::min(mode == 2 ? 89 : 74, int(index));
+        const float w = index - float(row);
+        activeHistory = mode == 2 ? (frequency >= 25.f ? 280 : 560) : (frequency >= 16.f ? 280 : history);
+        auto coefficients = [&](int r) -> const float * {
+            return mode == 0 ? kernels12[r] : mode == 1 ? kernels[r] : kernels36[r];
+        };
+        auto a = coefficients(row), b = coefficients(row + 1);
         for (int i = 0; i <= lead + activeHistory; ++i) {
-            const auto v = kernels[row][i];
-            taps[i] = v + (kernels[row + 1][i] - v) * w;
+            const auto v = a[i];
+            taps[i] = v + (b[i] - v) * w;
         }
     }
     static constexpr float hold = 21;
@@ -215,13 +231,16 @@ class LowCut {
     std::vector<Pair> output;
 
   public:
-    void prepare(double sr) {
+    void prepare(double sr, int slope = 1) {
+        mode = std::clamp(slope, 0, 2);
+        delay = delayMs[mode] * 2 - 3;
+        lead = delay - 5;
         rate = float(sr);
-        // Keep the frame delay below the nearest 45 ms sample. Delay
+        // Keep the frame delay below the requested sample count. Delay
         // the input by the residual so the audio and meters share PDC.
         hop = std::max(1, int(sr / 2000.));
         frameScale = float(2000. * hop / sr);
-        pad = std::clamp(int(std::lround(.045 * sr)) - 90 * hop, 0, 90);
+        pad = std::clamp(delaySamples(sr, mode) - (delay + 3) * hop, 0, 140);
         // Build a centred fifth-order sinc decimator once, outside processBlock.
         std::vector<double> kernel(1, 1.);
         for (int stage = 0; stage < 5; ++stage) {

@@ -10,9 +10,9 @@ static void check(bool valid, const char *message) {
         std::exit(1);
     }
 }
-static double gain(int sr, float hz, float fc) {
+static double gain(int sr, float hz, float fc, int mode = 1) {
     LowCut cut;
-    cut.prepare(sr);
+    cut.prepare(sr, mode);
     double sum = 0;
     for (int i = 0; i < 2 * sr; ++i) {
         float x = .8f * float(std::sin(6.283185307179586 * hz * i / sr));
@@ -36,9 +36,45 @@ static void rejectAliases(int sr) {
     }
     check(error < 1.e-6f, "Downsampling alias near 20 Hz");
 }
+static void testMode(int sr, int mode) {
+    LowCut cut;
+    cut.prepare(sr, mode);
+    const int ms[] = {35, 45, 70};
+    const int delay = int(std::lround(sr * ms[mode] / 1000.));
+    check(cut.latency() == delay, "Incorrect PDC");
+    for (bool off : {true, false}) {
+        cut.reset();
+        for (int i = 0; i < sr; ++i) {
+            const bool hit = i == sr / 4;
+            const bool delayed = i == sr / 4 + delay;
+            Pair dry;
+            const auto y = cut.next(hit ? Pair{1.f, -.25f} : Pair{}, 30.f, off, &dry);
+            check(dry.l == (delayed ? 1.f : 0.f), "Dry misalignment");
+            if (off)
+                check((y - dry).peak() == 0, "Bypass misalignment");
+            if (delayed)
+                check(y.l > .95f, "Impulse attack loss");
+            if (i < sr / 4 + delay)
+                check(y.peak() == 0, "Signal ahead of a silent onset");
+        }
+    }
+    for (float fc : {5.f, 6.5f, 10.f, 15.f, 20.f, 25.f, 30.f, 40.f, 60.f, 80.f}) {
+        const double knee = gain(sr, fc, fc, mode);
+        check(std::abs(knee + 3.01) < .24, "Mode knee");
+        const double octave = knee - gain(sr, .5f * fc, fc, mode);
+        if (mode == 0)
+            check(octave > 9.5 && octave < 13., "Gentle slope");
+        if (mode == 2)
+            check(octave > 33. && octave < 39., "Steep slope");
+        if (mode == 1 && fc == 30)
+            check(std::abs(octave - 26.47) < .15, "Legacy response");
+    }
+}
 int main() {
     std::mt19937 rng(982);
     for (int sr : {32000, 44100, 48000, 88200, 96000, 176400, 192000}) {
+        for (int mode = 0; mode < 3; ++mode)
+            testMode(sr, mode);
         LowCut cut;
         cut.prepare(sr);
         const int lag = cut.latency();

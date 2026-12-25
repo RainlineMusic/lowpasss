@@ -71,6 +71,9 @@ class Editor final : public juce::AudioProcessorEditor, private juce::Timer {
     juce::OpenGLContext gl;
     Spectrum spectrum;
     bool dragging = false, hot = false;
+    bool slopeDrag = false, slopeHot = false;
+    int startSlope = 1, lastSlope = -1;
+    float startY = 0;
     float startX = 0, startValue = 0;
     int emptyFrames = 0;
     float lastHz = -1;
@@ -82,6 +85,20 @@ class Editor final : public juce::AudioProcessorEditor, private juce::Timer {
     float cutoffX() const { return graph.getX() + graph.getWidth() * position(p.frequency->get()); }
     Rect labelRect() const { return {std::clamp(cutoffX() - 46.f, 1.f, width - 94), 435, 92, 28}; }
     static float yDb(float db) { return graph.getY() - db * graph.getHeight() / 84; }
+    // Keep a vertical drag target even when the knee reaches the left edge.
+    juce::Point<float> handle() const {
+        const int mode = p.slope->getIndex();
+        const float x = cutoffX();
+        if (x < 160.f)
+            return {x + 84.f, yDb(-14.f - 10.f * mode)};
+        const float hx = std::max(120.f, x - 245.f);
+        const float f = hzAt((hx - graph.getX()) / graph.getWidth());
+        return {hx, yDb(20.f * std::log10(nominal(f, p.frequency->get(), mode)))};
+    }
+    bool overSlope(juce::Point<float> pt) const {
+        auto h = handle();
+        return Rect(h.x - 65, h.y - 33, 85, 47).contains(pt);
+    }
     using Face = juce::Typeface::Ptr;
     const Face regular = juce::Typeface::createSystemTypefaceFor(LowpasssFonts::ManropeMedium_ttf,
                                                                  LowpasssFonts::ManropeMedium_ttfSize);
@@ -159,10 +176,12 @@ class Editor final : public juce::AudioProcessorEditor, private juce::Timer {
         }
         if (emptyFrames <= 60)
             spectrum.analyse(p.meter.rate.load());
-        else if (lastHz == p.frequency->get() && lastBypass == p.bypass->get())
+        else if (lastHz == p.frequency->get() && lastBypass == p.bypass->get() &&
+                 lastSlope == p.slope->getIndex())
             return;
         lastHz = p.frequency->get();
         lastBypass = p.bypass->get();
+        lastSlope = p.slope->getIndex();
         repaint();
     }
     void paint(juce::Graphics &g) override {
@@ -170,6 +189,7 @@ class Editor final : public juce::AudioProcessorEditor, private juce::Timer {
         const auto dark = juce::Colour(0xff0f1012);
         g.fillAll(dark);
         const bool off = p.bypass->get();
+        const int mode = p.slope->getIndex();
         const float hz = p.frequency->get(), x = cutoffX();
         const auto readout = labelRect();
         // Keep grid intersections continuous under the header and scales.
@@ -219,7 +239,7 @@ class Editor final : public juce::AudioProcessorEditor, private juce::Timer {
             juce::Path curve;
             for (int i = 0; i <= points; ++i) {
                 float u = (float)i / points;
-                float y = yDb(20 * std::log10(nominal(hzAt(u), hz)));
+                float y = yDb(20 * std::log10(nominal(hzAt(u), hz, mode)));
                 if (i == 0)
                     curve.startNewSubPath(graph.getX(), y);
                 else
@@ -229,6 +249,24 @@ class Editor final : public juce::AudioProcessorEditor, private juce::Timer {
             g.strokePath(curve, juce::PathStrokeType(3.2f));
             g.setColour(grey(off ? 113 : 238));
             g.strokePath(curve, juce::PathStrokeType(1.55f));
+        }
+        const auto h = handle();
+        const bool active = slopeHot || slopeDrag;
+        const int shade = off ? 123 : active ? 255 : 218;
+        const Rect strip(h.x - 39, h.y - 2, 44, 4);
+        g.setColour(dark.withAlpha(.95f));
+        g.fillRoundedRectangle(strip.expanded(2.f), 4.f);
+        g.setColour(grey(shade));
+        g.fillRoundedRectangle(strip, 2.f);
+        const auto label = juce::String(12 * (mode + 1)) + " dB/oct";
+        const Rect cap(h.x - 74, h.y - 27, 70, 21);
+        text(g, label, cap.translated(0, 1), 16, 10, juce::Justification::centredRight);
+        text(g, label, cap, 16, shade, juce::Justification::centredRight);
+        if (active) {
+            const auto time = juce::String(delayMs[mode]) + " ms";
+            const Rect below(h.x + 9, h.y + 1, 60, 21);
+            text(g, time, below.translated(0, 1), 15, 10, juce::Justification::centredLeft);
+            text(g, time, below, 15, off ? 120 : 218, juce::Justification::centredLeft);
         }
         g.setColour(grey(off ? 112 : 222).withAlpha(hot || dragging ? 1.f : .82f));
         g.fillRect(x - .5f, graph.getY(), 1.f, readout.getY() - graph.getY());
@@ -241,7 +279,23 @@ class Editor final : public juce::AudioProcessorEditor, private juce::Timer {
              juce::Justification::centredRight, digits, .035f);
         text(g, "Hz", {x + 23, 438, 27, 24}, 18, off ? 108 : 168, juce::Justification::centredLeft);
     }
+    void setSlope(int mode) {
+        mode = std::clamp(mode, 0, 2);
+        if (mode != p.slope->getIndex())
+            p.slope->setValueNotifyingHost(.5f * mode);
+        repaint();
+    }
+    void changeSlope(int mode) {
+        p.slope->beginChangeGesture();
+        setSlope(mode);
+        p.slope->endChangeGesture();
+    }
     void endDrag() {
+        if (slopeDrag) {
+            slopeDrag = false;
+            p.slope->endChangeGesture();
+            repaint();
+        }
         if (dragging) {
             dragging = false;
             p.frequency->endChangeGesture();
@@ -266,19 +320,33 @@ class Editor final : public juce::AudioProcessorEditor, private juce::Timer {
     void mouseMove(const juce::MouseEvent &e) override {
         auto pt = e.position / scale();
         repaint();
-        hot = pt.y >= 54 && (std::abs(pt.x - cutoffX()) < 10 || labelRect().contains(pt));
-        setMouseCursor(power.contains(pt) ? juce::MouseCursor::PointingHandCursor
-                       : pt.y >= 54       ? juce::MouseCursor::LeftRightResizeCursor
-                                          : juce::MouseCursor::NormalCursor);
+        slopeHot = overSlope(pt);
+        hot = !slopeHot && pt.y >= 54 && (std::abs(pt.x - cutoffX()) < 10 || labelRect().contains(pt));
+        setMouseCursor(slopeHot             ? juce::MouseCursor::UpDownResizeCursor
+                       : power.contains(pt) ? juce::MouseCursor::PointingHandCursor
+                       : pt.y >= 54         ? juce::MouseCursor::LeftRightResizeCursor
+                                            : juce::MouseCursor::NormalCursor);
     }
     void mouseExit(const juce::MouseEvent &) override {
-        hot = false;
+        hot = slopeHot = false;
         repaint();
     }
     void mouseDown(const juce::MouseEvent &e) override {
         const auto pt = e.position / scale();
         if (power.contains(pt)) {
             toggle();
+            return;
+        }
+        if (overSlope(pt)) {
+            if (e.getNumberOfClicks() > 1) {
+                changeSlope(1);
+                return;
+            }
+            startY = pt.y;
+            startSlope = p.slope->getIndex();
+            slopeDrag = true;
+            p.slope->beginChangeGesture();
+            repaint();
             return;
         }
         if (pt.y < 54)
@@ -296,18 +364,39 @@ class Editor final : public juce::AudioProcessorEditor, private juce::Timer {
         mouseDrag(e);
     }
     void mouseDrag(const juce::MouseEvent &e) override {
+        if (slopeDrag) {
+            const auto delta = (e.position.y / scale() - startY) / 36.f;
+            const int next = startSlope + juce::roundToInt(delta);
+            const auto current = p.slope->getIndex();
+            if (std::abs(startSlope + delta - current) > .56f)
+                setSlope(next);
+            return;
+        }
         if (!dragging)
             return;
         const float factor = e.mods.isShiftDown() ? .15f : 1.f;
         setHz(hzAt(std::clamp(startValue + factor * (e.position.x / scale() - startX) / graph.getWidth(), 0.f,
                               1.f)));
     }
-    void mouseUp(const juce::MouseEvent &) override { endDrag(); }
+    void mouseUp(const juce::MouseEvent &e) override {
+        endDrag();
+        mouseMove(e);
+    }
     void mouseWheelMove(const juce::MouseEvent &e, const juce::MouseWheelDetails &w) override {
-        if (!dragging && w.deltaY != 0)
+        if (dragging || slopeDrag || w.deltaY == 0)
+            return;
+        if (overSlope(e.position / scale()))
+            changeSlope(p.slope->getIndex() + (w.deltaY > 0 ? -1 : 1));
+        else
             change(p.frequency->get() + std::copysign(e.mods.isShiftDown() ? .1f : 1.f, w.deltaY));
     }
     bool keyPressed(const juce::KeyPress &k) override {
+        if (dragging || slopeDrag)
+            return false;
+        if (k.getKeyCode() == juce::KeyPress::upKey || k.getKeyCode() == juce::KeyPress::downKey) {
+            changeSlope(p.slope->getIndex() + (k.getKeyCode() == juce::KeyPress::upKey ? -1 : 1));
+            return true;
+        }
         if (k.getKeyCode() == juce::KeyPress::leftKey || k.getKeyCode() == juce::KeyPress::rightKey) {
             change(p.frequency->get() + (k.getKeyCode() == juce::KeyPress::leftKey ? -1.f : 1.f) *
                                             (k.getModifiers().isShiftDown() ? .1f : 1.f));
