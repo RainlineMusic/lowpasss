@@ -23,6 +23,19 @@ static double gain(int sr, float hz, float fc) {
     }
     return 10 * std::log10(sum / (sr * .32));
 }
+static void rejectAliases(int sr) {
+    LowCut cut;
+    cut.prepare(sr);
+    float error = 0;
+    for (int i = 0; i < sr * 2; ++i) {
+        float x = .8f * float(std::sin(6.283185307179586 * 980 * i / sr));
+        Pair dry;
+        auto y = cut.next({x, x}, 25, false, &dry);
+        if (i >= sr)
+            error = std::max(error, (dry - y).peak());
+    }
+    check(error < 1.e-6f, "Downsampling alias near 20 Hz");
+}
 int main() {
     std::mt19937 rng(982);
     for (int sr : {44100, 48000, 96000, 192000}) {
@@ -53,6 +66,7 @@ int main() {
             check((dry - (i < lag ? Pair{} : input[i - lag])).peak() == 0, "Meter alignment");
             check(std::isfinite(y.l) && std::isfinite(y.r) && y.peak() <= 1.000001f, "Sample peak");
         }
+        rejectAliases(sr);
         check(gain(sr, 10, 25) < -35, "10 Hz rejection");
         check(gain(sr, 15, 25) < -18, "15 Hz rejection");
         check(gain(sr, 20, 25) < -7.5, "20 Hz rejection");

@@ -24,13 +24,35 @@ inline float nominal(float f, float hz) {
 
 // 1 ms analysis frames; all full-rate samples are preserved in the dry path.
 class LowCut {
-    static constexpr int radius = 142, delay = radius + 26, capacity = 512;
+    static constexpr int radius = 142, delay = radius + 35, capacity = 512;
     struct Frame {
-        Pair mean{}, a{}, b{};
+        Pair mean{}, low{}, filtered{}, b{};
         float energy{}, peak{}, limit = 1, onset{}, strength{};
     };
     std::array<Frame, capacity> frames{};
     std::vector<Pair> audio;
+    // Five convolved box windows strongly reject images at the frame rate.
+    std::vector<float> window;
+    void analyse() {
+        Pair s{};
+        for (int j = 0; j < 5; ++j)
+            for (int i = 0; i < hop; ++i)
+                s = s + sample(j - 4, i) * window[j * hop + i];
+        at(-2).low = s;
+        // Correct the small passband droop of the five moving averages.
+        at(-3).filtered = at(-3).low + (at(-3).low * 2 - at(-2).low - at(-4).low) * (5.f / 24.f);
+    }
+    // Cubic interpolation between frame centres. Evaluate the same
+    // correction for the safety bound and the final subtraction.
+    Pair interpolate(int t, int i) {
+        float u = (i + .5f) / hop - .5f;
+        if (u < 0) {
+            --t;
+            u += 1;
+        }
+        auto a = at(t - 1).b, b = at(t).b, c = at(t + 1).b, d = at(t + 2).b;
+        return b + ((c - a) + ((a * 2 - b * 5 + c * 4 - d) + (b * 3 - a - c * 3 + d) * u) * u) * (.5f * u);
+    }
     int block = 0, pos = 0, hop = 1;
     float rate = 48000, frequency = 25, mix = 1;
     bool initial = true;
@@ -79,6 +101,7 @@ class LowCut {
         for (int i = centre - 1; i >= centre - 8; --i)
             if (at(i).energy < at(j).energy)
                 j = i;
+        j -= 8;
         auto &f = at(j);
         f.onset = smooth((top - 8 * base) / (.39f * top)) * smooth(v / (.55f * top));
         f.strength = top;
@@ -91,16 +114,16 @@ class LowCut {
                     b = decay * std::sin(.8660254f * k);
         float real = 1.f;
         float re = 1, im = 0, sum = 1;
-        Pair sub = at(t).mean;
+        Pair sub = at(t).filtered;
         int boundary = radius + 1;
         float protect = 0;
-        for (int i = -14; i <= radius; ++i) {
+        for (int i = -21; i <= radius; ++i) {
             const auto onset = at(t + i).onset;
             if (onset <= 0)
                 continue;
             if (i >= 0 && boundary > radius)
                 boundary = i;
-            protect = std::max(protect, onset * smooth((i + 13.f) / 5.f) * smooth((4.f - i) / 4.f));
+            protect = std::max(protect, onset * smooth((i + 21.f) / 4.f) * smooth((4.f - i) / 4.f));
         }
         for (int i = 1; i <= radius; ++i) {
             float next = re * a - im * b;
@@ -110,26 +133,24 @@ class LowCut {
             float w = .5f * (real + re + 1.7320508f * im) * smooth((radius + 1 - i) / 24.f);
             sum += 2 * w;
             float future = i >= boundary ? 1 - at(t + boundary).onset * smooth(boundary / 5.f) : 1;
-            sub = sub + (at(t - i).mean + at(t + i).mean * future) * w;
+            sub = sub + (at(t - i).filtered + at(t + i).filtered * future) * w;
         }
         return sub * ((1 - protect) / sum);
     }
     void tick(float hz) {
+        analyse();
         detect();
         frequency += (hz - frequency) * .085f;
         const int t = -delay;
         auto &f = at(t);
-        f.b = estimate(t + 1);
-        // Align frame averages to half-sample-centred full-rate samples.
-        f.a = (at(t - 1).b + at(t - 2).b) * .5f;
-        auto end = (at(t - 1).b + f.b) * .5f;
+        at(t + 2).b = estimate(t + 2);
         float p = 0;
         for (int i = -70; i <= 70; ++i)
             p = std::max(p, at(t + i).peak);
         p = std::max(f.peak, std::min(1.f, 1.01742f * p));
         for (int i = 0; i < hop; ++i) {
             const auto x = sample(t, i);
-            const auto c = f.a + (end - f.a) * ((i + .5f) / hop);
+            const auto c = interpolate(t, i);
             f.limit = std::min({f.limit, ceiling(x.l, c.l, p), ceiling(x.r, c.r, p)});
         }
         // Stereo-linked constraints apply to the correction only.
@@ -138,13 +159,13 @@ class LowCut {
         auto bound = [&](int n) { return std::min({at(n - 1).limit, at(n).limit, at(n + 1).limit}); };
         float left = .5f * (bound(j - 1) + bound(j));
         float right = .5f * (bound(j) + bound(j + 1));
-        const auto last = (at(j - 1).b + g.b) * .5f;
+
         for (int i = 0; i < hop; ++i) {
             float u = (i + .5f) / hop;
             auto &x = sample(j, i);
-            const auto c = (g.a + (last - g.a) * u) * (left + (right - left) * u);
+            const auto c = interpolate(j, i) * (left + (right - left) * u);
             output[i] = x - c;
-            if (g.peak == 0)
+            if (x.peak() < 1.e-12f && g.peak == 0)
                 output[i] = x;
         }
     }
@@ -154,6 +175,17 @@ class LowCut {
     void prepare(double sr) {
         rate = (float)sr;
         hop = std::max(1, (int)std::round(sr / 1000.));
+        // Build a centred fifth-order sinc decimator once, outside processBlock.
+        std::vector<double> kernel(1, 1.);
+        for (int stage = 0; stage < 5; ++stage) {
+            std::vector<double> next(kernel.size() + hop - 1);
+            for (std::size_t j = 0; j < kernel.size(); ++j)
+                for (int i = 0; i < hop; ++i)
+                    next[j + i] += kernel[j] / hop;
+            kernel.swap(next);
+        }
+        window.assign(5 * hop, 0);
+        std::copy(kernel.begin(), kernel.end(), window.begin() + 2);
         audio.resize(capacity * hop);
         output.resize(hop);
         reset();
