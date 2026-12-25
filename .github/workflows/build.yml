@@ -1,0 +1,43 @@
+name: Build lowpasss
+on: [push, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2022
+            name: Windows-x64
+            generator: '-A x64'
+            targets: lowpasss_VST3
+          - os: macos-15
+            name: macOS-universal
+            generator: '-G Xcode "-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64"'
+            targets: lowpasss_VST3 lowpasss_AU
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: cmake -S . -B build ${{ matrix.generator }}
+      - run: cmake --build build --config Release --target dsp_test --parallel 3
+      - run: ctest --test-dir build -C Release --output-on-failure
+      - run: cmake --build build --config Release --target ${{ matrix.targets }} --parallel 3
+      - name: Package macOS bundles
+        if: runner.os == 'macOS'
+        run: |
+          cd build/lowpasss_artefacts/Release
+          ditto -c -k --sequesterRsrc --keepParent VST3/lowpasss.vst3 lowpasss.vst3.zip
+          ditto -c -k --sequesterRsrc --keepParent AU/lowpasss.component lowpasss.component.zip
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'macOS'
+        with:
+          name: lowpasss-${{ matrix.name }}
+          path: build/lowpasss_artefacts/Release/*.zip
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Windows'
+        with:
+          name: lowpasss-${{ matrix.name }}
+          path: build/lowpasss_artefacts/Release/VST3/
+          if-no-files-found: error

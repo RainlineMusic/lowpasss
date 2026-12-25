@@ -1,0 +1,64 @@
+#include "LowCut.h"
+#include <iostream>
+#include <cstdlib>
+#include <random>
+
+using namespace lowpasss;
+static void check(bool valid, const char *message) {
+    if (!valid) {
+        std::cerr << message << '\n';
+        std::exit(1);
+    }
+}
+static double gain(int sr, float hz, float fc) {
+    LowCut cut;
+    cut.prepare(sr);
+    double sum = 0;
+    for (int i = 0; i < 2 * sr; ++i) {
+        float x = .8f * float(std::sin(6.283185307179586 * hz * i / sr));
+        auto y = cut.next({x, -x}, fc, false);
+        check(y.l == -y.r, "Stereo symmetry");
+        if (i >= sr)
+            sum += y.power();
+    }
+    return 10 * std::log10(sum / (sr * .32));
+}
+int main() {
+    std::mt19937 rng(982);
+    for (int sr : {44100, 48000, 96000, 192000}) {
+        LowCut cut;
+        cut.prepare(sr);
+        const int lag = cut.latency();
+        check(lag > 0 && lag < sr / 5, "Latency out of bounds");
+        for (int i = 0; i < 2 * sr; ++i) {
+            Pair x = i == sr / 2 ? Pair{1, -.56f} : Pair{};
+            auto y = cut.next(x, 25, false);
+            if (i == sr / 2 + lag)
+                check(y.l > .95f, "Impulse attack");
+            if (i < sr / 2 + lag)
+                check(y.peak() == 0, "Pre-echo in silence");
+        }
+        cut.reset();
+        std::vector<Pair> input(sr);
+        for (int i = 0; i < sr; ++i) {
+            auto u = [&]() { return std::clamp(float(int(rng() % 3001) - 1500) / 1000.f, -1.f, 1.f); };
+            input[i] = {u(), u()};
+            auto dry = i < lag ? Pair{} : input[i - lag];
+            check((cut.next(input[i], 25, true) - dry).peak() == 0, "Bypass alignment");
+        }
+        cut.reset();
+        for (int i = 0; i < sr; ++i) {
+            Pair dry;
+            auto y = cut.next(input[i], (i / 1024) % 2 ? 80.f : 5.f, (i / 4000) % 3 == 1, &dry);
+            check((dry - (i < lag ? Pair{} : input[i - lag])).peak() == 0, "Meter alignment");
+            check(std::isfinite(y.l) && std::isfinite(y.r) && y.peak() <= 1.000001f, "Sample peak");
+        }
+        check(gain(sr, 10, 25) < -35, "10 Hz rejection");
+        check(gain(sr, 15, 25) < -18, "15 Hz rejection");
+        check(gain(sr, 20, 25) < -7.5, "20 Hz rejection");
+        check(std::abs(gain(sr, 25, 25) + 3) < .15, "Cutoff calibration");
+        check(std::abs(gain(sr, 40, 25)) < .3, "40 Hz preservation");
+        check(std::abs(gain(sr, 60, 25)) < .08, "60 Hz preservation");
+        std::cout << sr << " Hz passed, latency " << lag << " samples\n";
+    }
+}

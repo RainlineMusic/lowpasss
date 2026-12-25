@@ -1,0 +1,39 @@
+cmake_minimum_required(VERSION 3.22)
+project(lowpasss VERSION 0.4.0 LANGUAGES C CXX)
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+enable_testing()
+add_executable(dsp_test tests/DspTest.cpp)
+target_include_directories(dsp_test PRIVATE Source)
+add_test(NAME streaming COMMAND dsp_test)
+option(DSP_ONLY "Build just the portable DSP tests" OFF)
+if(DSP_ONLY)
+    return()
+endif()
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/JUCE/CMakeLists.txt")
+    add_subdirectory(JUCE)
+else()
+    include(FetchContent)
+    FetchContent_Declare(JUCE
+        URL https://codeload.github.com/juce-framework/JUCE/tar.gz/refs/tags/9.0.7
+        URL_HASH SHA256=3c05d36036cd218d4102183e202175a73560b97b083ae3b31a39e02ea012d4d9)
+    FetchContent_MakeAvailable(JUCE)
+endif()
+set(formats VST3)
+if(APPLE)
+    list(APPEND formats AU)
+endif()
+juce_add_plugin(lowpasss
+    COMPANY_NAME "Rainline Music"
+    BUNDLE_ID com.rainlinemusic.lowpasss
+    PLUGIN_MANUFACTURER_CODE RlnM
+    PLUGIN_CODE LpsS
+    PRODUCT_NAME "lowpasss"
+    FORMATS ${formats}
+    VST3_CATEGORIES Fx Filter
+    COPY_PLUGIN_AFTER_BUILD FALSE)
+target_sources(lowpasss PRIVATE Source/Processor.cpp Source/Editor.cpp)
+target_compile_definitions(lowpasss PUBLIC
+    JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_VST3_CAN_REPLACE_VST2=0)
+target_link_libraries(lowpasss PRIVATE juce::juce_audio_processors juce::juce_opengl juce::juce_dsp
+    PUBLIC juce::juce_recommended_config_flags)
