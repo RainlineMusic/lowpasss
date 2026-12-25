@@ -8,11 +8,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: windows-2022
-            name: Windows-x64
-            generator: '-A x64'
-            targets: lowpasss_VST3
-          - os: macos-15
+          - os: macos-15-intel
             name: macOS-universal
             generator: '-G Xcode "-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64"'
             targets: lowpasss_VST3 lowpasss_AU
