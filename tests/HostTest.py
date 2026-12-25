@@ -12,10 +12,38 @@ def check(ok, why):
 
 bundle = str(Path(sys.argv[1]).resolve())
 for i, sr in enumerate([44100, 48000, 96000, 192000, 32000, 88200, 176400, 44100, 48000, 96000]):
-    p = load_plugin(bundle)
+    try:
+        p = load_plugin(bundle)
+    except ImportError:
+        if sys.platform != "win32" or i:
+            raise
+        # Some Windows hosts scan a single .vst3 PE file only.
+        import tempfile
+        import shutil
+        binary = Path(bundle) / "Contents" / "x86_64-win" / "lowpasss.vst3"
+        temp = tempfile.TemporaryDirectory()
+        for candidate in (binary, Path(temp.name) / binary.name):
+            if candidate != binary:
+                shutil.copyfile(binary, candidate)
+            try:
+                p = load_plugin(str(candidate))
+            except ImportError as error:
+                print(error)
+                continue
+            bundle = str(candidate)
+            break
+        else:
+            raise
     check(p.version == '1.0.0', 'Unexpected version')
     check(set(p.parameters) == {'frequency_hz', 'bypass'}, 'Parameter mismatch')
-    p.process(np.zeros((2, 8192), 'f'), sr)
+    # The first render must already align, even if the host cached 44.1 kHz.
+    p.bypass = True
+    for new_rate in (sr, 48000 if sr != 48000 else 44100, sr):
+        impulse = np.zeros((2, 16384), 'f')
+        impulse[:, 129] = .8
+        first = p.process(impulse, new_rate, buffer_size=512)
+        check(np.array_equal(impulse, first), 'PDC on the first block after setup')
+        check(p.reported_latency_samples == (new_rate * 45 + 500) // 1000, 'Early latency')
     p.frequency_hz = 34.3
     p.bypass = True
     state = p.raw_state

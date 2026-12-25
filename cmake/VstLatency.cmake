@@ -1,0 +1,28 @@
+# Some hosts query latency between setupProcessing and setActive. JUCE 9.0.7
+# calls prepareToPlay only in setActive. Publish our fixed delay as soon as the
+# sample rate is known. Generate a private wrapper copy and leave JUCE untouched.
+get_target_property(wrapperSources juce_audio_plugin_client_VST3 INTERFACE_SOURCES)
+set(vstSource "${wrapperSources}")
+list(FILTER vstSource INCLUDE REGEX "/juce_audio_plugin_client_VST3[.](cpp|mm)$")
+list(LENGTH vstSource count)
+if(NOT count EQUAL 1)
+    message(FATAL_ERROR "Unexpected JUCE VST3 wrapper layout. Review the early latency update.")
+endif()
+get_filename_component(clientDir "${vstSource}" DIRECTORY)
+get_filename_component(ext "${vstSource}" LAST_EXT)
+set(source "${clientDir}/juce_audio_plugin_client_VST3.cpp")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${source}")
+file(READ "${source}" wrapper)
+set(marker "preparePlugin (processSetup.sampleRate, processSetup.maxSamplesPerBlock, CallPrepareToPlay::no);")
+string(FIND "${wrapper}" "${marker}" position)
+if(position LESS 0)
+    message(FATAL_ERROR "JUCE setupProcessing changed. Review the early latency update.")
+endif()
+string(REPLACE "${marker}" "${marker}
+        if (processSetup.sampleRate > 0.0 && std::isfinite (processSetup.sampleRate))
+            getPluginInstance().setLatencySamples (static_cast<int> (std::lround (processSetup.sampleRate * 45.0 / 1000.0)));" patched "${wrapper}")
+set(wrapperFile "${CMAKE_CURRENT_BINARY_DIR}/lowpasss_vst3${ext}")
+file(GENERATE OUTPUT "${wrapperFile}" CONTENT "${patched}")
+list(REMOVE_ITEM wrapperSources "${vstSource}")
+list(APPEND wrapperSources "${wrapperFile}")
+set_property(TARGET juce_audio_plugin_client_VST3 PROPERTY INTERFACE_SOURCES "${wrapperSources}")
