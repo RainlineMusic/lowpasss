@@ -1,6 +1,7 @@
 #pragma once
 #include <algorithm>
 #include <array>
+#include "KernelBank.h"
 #include <cmath>
 #include <vector>
 
@@ -19,12 +20,21 @@ inline float smooth(float x) {
 }
 inline float nominal(float f, float hz) {
     const float q = hz / f;
-    return 1.f / (1.f + .41421356237f * q * q * q * q * q * q);
+    const float base = .41421356237f * q * q * q * q * q * q;
+    const float shape = .5f * std::clamp((.9f - f / hz) / .32f, 0.f, 1.f);
+    const float w = .5f * std::clamp((hz - 15.f) / 5.f, 0.f, 1.f);
+    return (1 - w) / (1 + base) + w / (1 + base * std::pow(q, shape));
 }
 
-// 1 ms analysis frames; all full-rate samples are preserved in the dry path.
+// 0.5 ms analysis frames; all full-rate samples are preserved in the dry path.
 class LowCut {
-    static constexpr int radius = 142, delay = radius + 35, capacity = 512;
+    static constexpr int capacity = 768;
+    static constexpr int delay = 87, lead = 82;
+    static constexpr int history = 480;
+    int pad = 0, padIndex = 0;
+    std::array<Pair, 92> extra{};
+    float frameScale = 1, frequency = 0;
+    int activeHistory = history;
     struct Frame {
         Pair mean{}, low{}, filtered{}, b{};
         float energy{}, peak{}, limit = 1, onset{}, strength{};
@@ -54,7 +64,7 @@ class LowCut {
         return b + ((c - a) + ((a * 2 - b * 5 + c * 4 - d) + (b * 3 - a - c * 3 + d) * u) * u) * (.5f * u);
     }
     int block = 0, pos = 0, hop = 1;
-    float rate = 48000, frequency = 25, mix = 1;
+    float rate = 48000, mix = 1;
     bool initial = true;
     Frame &at(int offset) { return frames[(block + offset + capacity) % capacity]; }
     Pair &sample(int offset, int i) { return audio[((block + offset + capacity) % capacity) * hop + i]; }
@@ -64,88 +74,121 @@ class LowCut {
         return std::clamp((p + std::copysign(1.f, c) * x) / std::abs(c), 0.f, 1.f);
     }
 
-    // Find a local maximum of the eight-frame energy rise. Look far
-    // enough past that maximum to place the guard ahead of its leading edge.
+    std::array<float, lead + history + 1> taps{};
+    // Precomputed filters live on a 2 kHz grid. Warp the requested
+    // frequency for the actual integer hop, then interpolate coefficients.
+    void update(float hz) {
+        const float target = std::clamp(hz * frameScale, 5.f, 80.f);
+        if (frequency == target)
+            return;
+        frequency = frequency == 0 || std::abs(target - frequency) < .0002f
+                        ? target
+                        : frequency + .045f * (target - frequency);
+        const int row = std::min(74, int(frequency) - 5);
+        const float w = frequency - float(row + 5);
+        activeHistory = frequency >= 16 ? 280 : history;
+        for (int i = 0; i <= lead + activeHistory; ++i) {
+            const auto v = kernels[row][i];
+            taps[i] = v + (kernels[row + 1][i] - v) * w;
+        }
+    }
+    static constexpr float hold = 21;
+    // Aggregate pairs of frames for a 1 ms onset clock. The shorter
+    // confirmation window leaves enough time to stop cross-attack leakage.
     void detect() {
-        constexpr int centre = -16;
+        if (block % 2 == 0)
+            return;
+        auto en = [&](int i) { return (at(2 * i - 1).energy + at(2 * i).energy) * .5f; };
+        auto mean = [&](int i) { return (at(2 * i - 1).mean + at(2 * i).mean) * .5f; };
+        constexpr int centre = -10;
         auto rise = [&](int n) {
             float v = 0;
             for (int i = 0; i < 8; ++i)
-                v += at(n + i).energy - at(n - 1 - i).energy;
+                v += en(n + i) - en(n - 1 - i);
             return v * .125f;
         };
         float v = rise(centre);
         if (v < 1.e-11f || v <= rise(centre - 1) || v < rise(centre + 1))
             return;
-        for (int i = 2; i <= 7; ++i)
+        for (int i = 2; i <= 3; ++i)
             if (v < rise(centre + i) || v <= rise(centre - i))
                 return;
         float top = 0, base = 0, curvature = 0;
         for (int i = 0; i < 8; ++i)
-            top += at(centre + i).energy;
+            top += en(centre + i);
         for (int i = -24; i < -6; ++i)
-            base += at(centre + i).energy;
+            base += en(centre + i);
         base /= 18;
         top /= 8;
         if (top < 8 * base || v < .35f * top)
             return;
         for (int i = -8; i <= 8; ++i)
-            curvature +=
-                (at(centre + i - 1).mean + at(centre + i + 1).mean - at(centre + i).mean * 2).power();
+            curvature += (mean(centre + i - 1) + mean(centre + i + 1) - mean(centre + i) * 2).power();
         if (curvature < .0055f * top)
             return;
         for (int i = -32; i < -7; ++i)
-            if (at(centre + i).onset > 0 && at(centre + i).strength > .33f * top)
+            if (at(2 * (centre + i) - 1).onset > 0 && at(2 * (centre + i) - 1).strength > .33f * top)
                 return;
         int j = centre;
         for (int i = centre - 1; i >= centre - 8; --i)
-            if (at(i).energy < at(j).energy)
+            if (en(i) < en(j))
                 j = i;
         j -= 8;
-        auto &f = at(j);
+        auto &f = at(2 * j - 1);
         f.onset = smooth((top - 8 * base) / (.39f * top)) * smooth(v / (.55f * top));
         f.strength = top;
     }
     Pair estimate(int t) {
-        // Sixth-order target. Lowpass complement is an exponentially
-        // damped cosine + sine. Recurrence avoids per-tap transcendentals.
-        const float k = 5.4246f * frequency * hop / rate;
-        const float decay = std::exp(-.5f * k), a = decay * std::cos(.8660254f * k),
-                    b = decay * std::sin(.8660254f * k);
-        float real = 1.f;
-        float re = 1, im = 0, sum = 1;
-        Pair sub = at(t).filtered;
-        int boundary = radius + 1;
         float protect = 0;
-        for (int i = -21; i <= radius; ++i) {
-            const auto onset = at(t + i).onset;
+        int boundary = lead + 1;
+        float gate = 1;
+        for (int i = -48; i <= lead; ++i) {
+            auto onset = at(t + i).onset;
             if (onset <= 0)
                 continue;
-            if (i >= 0 && boundary > radius)
+            if (i >= 0 && boundary > lead) {
                 boundary = i;
-            protect = std::max(protect, onset * smooth((i + 21.f) / 4.f) * smooth((4.f - i) / 4.f));
+                gate = 1 - onset * smooth(i / 10.f);
+            }
+            protect = std::max(protect, onset * smooth((i + hold * 2) / 8.f) * smooth((8.f - i) / 8.f));
         }
-        for (int i = 1; i <= radius; ++i) {
-            float next = re * a - im * b;
-            im = re * b + im * a;
-            re = next;
-            real *= decay * decay;
-            float w = .5f * (real + re + 1.7320508f * im) * smooth((radius + 1 - i) / 24.f);
-            sum += 2 * w;
-            float future = i >= boundary ? 1 - at(t + boundary).onset * smooth(boundary / 5.f) : 1;
-            sub = sub + (at(t - i).filtered + at(t + i).filtered * future) * w;
+        // For the far edge of the FIR only, an abrupt and still rising
+        // signal can be seen before the main detector confirms the onset.
+        if (boundary > lead && protect == 0) {
+            float past = 0, now = 0;
+            for (int i = -54; i < -24; ++i)
+                past += at(i).energy;
+            for (int i = -19; i <= 0; ++i)
+                now += at(i).energy;
+            float detail = 0;
+            for (int i = -19; i <= 0; ++i)
+                detail += (at(i).mean + at(i - 4).mean - at(i - 2).mean * 2).power();
+            if (now > 1.e-9f && now > 3.f * past && detail > .0025f * now) {
+                float guard = smooth((now - 3.f * past) / (.52f * now));
+                int pos = 0;
+                for (int i = -20; i < 0; ++i)
+                    if (at(i).energy > .06f * now) {
+                        pos = i;
+                        break;
+                    }
+                boundary = std::max(3, pos - t - 10);
+                gate = 1 - guard * smooth(boundary / 12.f);
+            }
         }
-        return sub * ((1 - protect) / sum);
+        Pair sub{};
+        for (int i = -lead; i <= activeHistory; ++i)
+            sub = sub + at(t - i).filtered * (taps[i + lead] * (i <= -boundary ? gate : 1.f));
+        return sub * (1 - protect);
     }
-    void tick(float hz) {
+    void tick() {
         analyse();
         detect();
-        frequency += (hz - frequency) * .085f;
+
         const int t = -delay;
         auto &f = at(t);
         at(t + 2).b = estimate(t + 2);
         float p = 0;
-        for (int i = -70; i <= 70; ++i)
+        for (int i = -140; i <= std::min(delay, 140); ++i)
             p = std::max(p, at(t + i).peak);
         p = std::max(f.peak, std::min(1.f, 1.01742f * p));
         for (int i = 0; i < hop; ++i) {
@@ -173,8 +216,12 @@ class LowCut {
 
   public:
     void prepare(double sr) {
-        rate = (float)sr;
-        hop = std::max(1, (int)std::round(sr / 1000.));
+        rate = float(sr);
+        // Keep the frame delay below the nearest 45 ms sample. Delay
+        // the input by the residual so the audio and meters share PDC.
+        hop = std::max(1, int(sr / 2000.));
+        frameScale = float(2000. * hop / sr);
+        pad = std::clamp(int(std::lround(.045 * sr)) - 90 * hop, 0, 90);
         // Build a centred fifth-order sinc decimator once, outside processBlock.
         std::vector<double> kernel(1, 1.);
         for (int stage = 0; stage < 5; ++stage) {
@@ -191,17 +238,25 @@ class LowCut {
         reset();
     }
     void reset() {
+        extra = {};
+        padIndex = 0;
+        frequency = 0;
         frames = {};
         std::fill(audio.begin(), audio.end(), Pair{});
         std::fill(output.begin(), output.end(), Pair{});
         block = pos = 0;
         initial = true;
     }
-    int latency() const { return (delay + 3) * hop; }
+    int latency() const { return (delay + 3) * hop + pad; }
     Pair next(Pair x, float hz, bool bypass, Pair *aligned = nullptr) {
-        hz = std::clamp(hz, 5.f, 80.f);
+
+        if (pad) {
+            std::swap(x, extra[padIndex]);
+            if (++padIndex == pad)
+                padIndex = 0;
+        }
         if (initial) {
-            frequency = hz;
+
             mix = bypass ? 0.f : 1.f;
             initial = false;
         }
@@ -219,7 +274,8 @@ class LowCut {
         if (++pos == hop) {
             f.mean = f.mean * (1.f / hop);
             f.energy /= hop;
-            tick(hz);
+            update(std::isfinite(hz) ? hz : 25.f);
+            tick();
             pos = 0;
             block = (block + 1) % capacity;
             at(0) = Frame{};

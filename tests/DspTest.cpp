@@ -28,7 +28,7 @@ static void rejectAliases(int sr) {
     cut.prepare(sr);
     float error = 0;
     for (int i = 0; i < sr * 2; ++i) {
-        float x = .8f * float(std::sin(6.283185307179586 * 980 * i / sr));
+        float x = .8f * float(std::sin(6.283185307179586 * (double(sr) / (sr / 2000) - 20.) * i / sr));
         Pair dry;
         auto y = cut.next({x, x}, 25, false, &dry);
         if (i >= sr)
@@ -38,11 +38,11 @@ static void rejectAliases(int sr) {
 }
 int main() {
     std::mt19937 rng(982);
-    for (int sr : {44100, 48000, 96000, 192000}) {
+    for (int sr : {32000, 44100, 48000, 88200, 96000, 176400, 192000}) {
         LowCut cut;
         cut.prepare(sr);
         const int lag = cut.latency();
-        check(lag > 0 && lag < sr / 5, "Latency out of bounds");
+        check(lag == (int)std::lround(sr * .045), "Latency out of bounds");
         for (int i = 0; i < 2 * sr; ++i) {
             Pair x = i == sr / 2 ? Pair{1, -.56f} : Pair{};
             auto y = cut.next(x, 25, false);
@@ -67,6 +67,13 @@ int main() {
             check(std::isfinite(y.l) && std::isfinite(y.r) && y.peak() <= 1.000001f, "Sample peak");
         }
         rejectAliases(sr);
+        // The crossover should follow the requested Hz, including
+        // fractional automation and the non-integer 44.1 kHz family.
+        for (float f : {5.f, 7.5f, 10.f, 12.5f, 16.f, 20.f, 25.f, 26.5f, 30.f, 40.f, 60.f, 79.5f, 80.f}) {
+            const double level = gain(sr, f, f);
+            std::cout << sr << " " << f << " " << level << std::endl;
+            check(std::abs(level + 3.01) < .24, "Cutoff calibration");
+        }
         check(gain(sr, 10, 25) < -35, "10 Hz rejection");
         check(gain(sr, 15, 25) < -18, "15 Hz rejection");
         check(gain(sr, 20, 25) < -7.5, "20 Hz rejection");

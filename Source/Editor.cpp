@@ -1,4 +1,5 @@
 #include "Processor.h"
+#include "LowpasssFonts.h"
 #include <juce_opengl/juce_opengl.h>
 #include <juce_dsp/juce_dsp.h>
 
@@ -74,17 +75,24 @@ class Editor final : public juce::AudioProcessorEditor, private juce::Timer {
     int emptyFrames = 0;
     float lastHz = -1;
     bool lastBypass = false;
-    static constexpr float width = 800, height = 432;
-    static inline const Rect graph{49, 66, 719, 322};
-    static inline const Rect power{742, 6, 46, 44};
+    static constexpr float width = 880, height = 495;
+    static inline const Rect graph{48, 73, 812, 354};
+    static inline const Rect power{828, 5, 44, 44};
     float scale() const { return getWidth() / width; }
     float cutoffX() const { return graph.getX() + graph.getWidth() * position(p.frequency->get()); }
-    Rect labelRect() const { return {std::clamp(cutoffX() - 37.f, 10.f, width - 84), 394, 74, 26}; }
+    Rect labelRect() const { return {std::clamp(cutoffX() - 46.f, 1.f, width - 94), 435, 92, 28}; }
     static float yDb(float db) { return graph.getY() - db * graph.getHeight() / 84; }
-    static void text(juce::Graphics &g, juce::String s, Rect box, float size, int shade,
-                     int align = juce::Justification::centred, bool bold = false, float spacing = 0) {
+    using Face = juce::Typeface::Ptr;
+    const Face regular = juce::Typeface::createSystemTypefaceFor(LowpasssFonts::ManropeMedium_ttf,
+                                                                 LowpasssFonts::ManropeMedium_ttfSize);
+    const Face digits = juce::Typeface::createSystemTypefaceFor(LowpasssFonts::ManropeBold_ttf,
+                                                                LowpasssFonts::ManropeBold_ttfSize);
+    const Face brand = juce::Typeface::createSystemTypefaceFor(LowpasssFonts::ManropeExtraBold_ttf,
+                                                               LowpasssFonts::ManropeExtraBold_ttfSize);
+    void text(juce::Graphics &g, const juce::String &s, Rect box, float size, int shade,
+              int align = juce::Justification::centred, Face face = {}, float spacing = 0.f) const {
         g.setColour(grey(shade));
-        g.setFont(juce::Font(juce::FontOptions(size, bold ? juce::Font::bold : juce::Font::plain))
+        g.setFont(juce::Font(juce::FontOptions(face ? face : regular).withHeight(size))
                       .withExtraKerningFactor(spacing));
         g.drawText(s, box, align, false);
     }
@@ -104,9 +112,9 @@ class Editor final : public juce::AudioProcessorEditor, private juce::Timer {
         fill.closeSubPath();
         juce::Graphics::ScopedSaveState save(g);
         g.reduceClipRegion(graph.toNearestInt());
-        auto top = grey(output ? 225 : 148).withAlpha(output ? .56f : .38f);
-        auto base = grey(output ? 118 : 87).withAlpha(output ? .05f : .09f);
-        juce::ColourGradient gradient(top, 0, yDb(-9), base, 0, graph.getBottom(), false);
+        auto top = grey(output ? 214 : 155).withAlpha(output ? .40f : .24f);
+        auto base = grey(output ? 100 : 82).withAlpha(output ? .015f : .025f);
+        juce::ColourGradient gradient(top, 0, yDb(-22), base, 0, graph.getBottom(), false);
         g.setGradientFill(gradient);
         g.fillPath(fill);
         using Stroke = juce::PathStrokeType;
@@ -114,8 +122,8 @@ class Editor final : public juce::AudioProcessorEditor, private juce::Timer {
             g.setColour(grey(output ? 245 : 170).withAlpha(output ? .042f : .026f));
             g.strokePath(edge, Stroke(w, Stroke::curved));
         }
-        g.setColour(grey(output ? 240 : 139));
-        g.strokePath(edge, Stroke(output ? 1.45f : 1.15f, Stroke::curved));
+        g.setColour(grey(output ? 243 : 124));
+        g.strokePath(edge, Stroke(output ? 1.45f : 1.05f, Stroke::curved));
     }
 
   public:
@@ -123,7 +131,7 @@ class Editor final : public juce::AudioProcessorEditor, private juce::Timer {
         setOpaque(true);
         setResizable(true, false);
         getConstrainer()->setFixedAspectRatio(width / height);
-        setResizeLimits(560, 302, 1600, 864);
+        setResizeLimits(640, 360, 1760, 990);
         setSize((int)width, (int)height);
         setWantsKeyboardFocus(true);
         setTitle("lowpasss");
@@ -158,50 +166,51 @@ class Editor final : public juce::AudioProcessorEditor, private juce::Timer {
         repaint();
     }
     void paint(juce::Graphics &g) override {
-        g.fillAll(grey(19));
         g.addTransform(juce::AffineTransform::scale(scale()));
-        juce::ColourGradient bg(grey(31), 0, 60, grey(17), 0, height, false);
-        g.setGradientFill(bg);
-        g.fillRect(Rect(0, 0, width, height));
+        const auto dark = juce::Colour(0xff0f1012);
+        g.fillAll(dark);
         const bool off = p.bypass->get();
         const float hz = p.frequency->get(), x = cutoffX();
-        text(g, "lowpasss", {22, 6, 160, 40}, 24, 242, juce::Justification::centredLeft, true, -.045f);
-        for (int i = 0; i < 2; ++i) {
-            float sx = 574 + 81 * i;
-            g.setColour(grey(i ? 242 : 131));
-            g.fillRect(sx, 26.f, 16.f, 1.6f);
-            text(g, i ? "After" : "Before", {sx + 22, 15, 53, 24}, 14, i ? 232 : 173,
-                 juce::Justification::centredLeft);
-        }
-        g.setColour(grey(64));
-        g.fillRect(731.f, 17.f, 1.f, 20.f);
-        g.setColour(grey(off ? 110 : 241));
-        juce::Path button;
-        button.addCentredArc(765, 27, 8.5f, 8.5f, 0, .62f, 5.663f, true);
-        button.startNewSubPath(765, 17);
-        button.lineTo(765, 26);
-        g.strokePath(button,
-                     juce::PathStrokeType(1.7f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
-        if (off)
-            text(g, "BYPASS", {128, 14, 80, 25}, 13, 165, juce::Justification::centred, false, .1f);
         const auto readout = labelRect();
+        // Keep grid intersections continuous under the header and scales.
         for (int d = 0; d <= 84; d += 6) {
             float y = yDb(-float(d));
             bool major = d % 12 == 0;
-            g.setColour(grey(major ? 55 : 39));
-            g.fillRect(graph.getX(), y, graph.getWidth(), major ? .85f : .6f);
-            if (major)
-                text(g, juce::String(-d), {3, y - 10, 35, 20}, 13, 157, juce::Justification::centredRight);
+            g.setColour(grey(major ? 38 : 29));
+            g.fillRect(0.f, y, width, major ? .72f : .54f);
         }
-        for (int f : {5, 6, 7, 8, 9, 10, 12, 15, 20, 25, 30, 40, 50, 60, 70, 80, 90, 100, 120}) {
-            float fx = graph.getX() + position((float)f) * graph.getWidth();
+        for (int f = 5; f <= 120; ++f) {
             bool major = f == 5 || f == 10 || f == 15 || f == 20 || f == 25 || f == 30 || f == 40 ||
                          f == 50 || f == 60 || f == 80 || f == 100 || f == 120;
-            g.setColour(grey(major ? 51 : 38));
-            g.fillRect(fx, graph.getY(), .7f, graph.getHeight());
-            if (major && (fx + 13 < readout.getX() || fx - 13 > readout.getRight()))
-                text(g, juce::String(f), {fx - 18, 395, 36, 24}, 14, 177);
+            if (!major && ((f > 50 && f % 5 != 0) || (f > 25 && f % 2 != 0)))
+                continue;
+            float fx = graph.getX() + position((float)f) * graph.getWidth();
+            g.setColour(grey(major ? 32 : 25));
+            g.fillRect(fx, 0.f, .67f, height);
+            if (major && (fx + 12 < readout.getX() || fx - 12 > readout.getRight()))
+                text(g, juce::String(f), {fx - 18, 437, 36, 24}, 16.6f, 180);
         }
+        for (int d = 0; d <= 84; d += 12) {
+            float y = yDb(-float(d));
+            text(g, juce::String(-d), {0, y - 10, 36, 20}, 16.4f, 169, juce::Justification::centredRight);
+        }
+        text(g, "lowpasss", {22, 4, 162, 43}, 32.5f, 248, juce::Justification::centredLeft, brand, -.007f);
+        for (int i = 0; i < 2; ++i) {
+            float sx = 663 + 91 * i;
+            g.setColour(grey(i ? 242 : 139));
+            g.fillRect(sx, 27.f, 18.f, 1.55f);
+            text(g, i ? "After" : "Before", {sx + 26, 15, 57, 25}, 18.3f, i ? 241 : 165,
+                 juce::Justification::centredLeft);
+        }
+        g.setColour(grey(off ? 110 : 241));
+        juce::Path button;
+        button.addCentredArc(850, 27, 8.5f, 8.5f, 0, .62f, 5.663f, true);
+        button.startNewSubPath(850, 17);
+        button.lineTo(850, 26);
+        g.strokePath(
+            button, juce::PathStrokeType(1.55f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        if (off)
+            text(g, "BYPASS", {152, 15, 82, 24}, 13, 165, juce::Justification::centred, regular, .08f);
         spectrumPath(g, spectrum.before, false);
         spectrumPath(g, spectrum.after, true);
         {
@@ -221,16 +230,16 @@ class Editor final : public juce::AudioProcessorEditor, private juce::Timer {
             g.setColour(grey(off ? 113 : 238));
             g.strokePath(curve, juce::PathStrokeType(1.55f));
         }
-        g.setColour(grey(off ? 105 : 225).withAlpha(hot || dragging ? 1.f : .74f));
-        g.fillRect(x - .55f, graph.getY(), 1.1f, readout.getY() - graph.getY());
+        g.setColour(grey(off ? 112 : 222).withAlpha(hot || dragging ? 1.f : .82f));
+        g.fillRect(x - .5f, graph.getY(), 1.f, readout.getY() - graph.getY());
         const float y = yDb(-3.0103f), diameter = hot || dragging ? 14.f : 11.f;
         g.setColour(grey(off ? 136 : 249));
         g.fillEllipse(x - diameter / 2, y - diameter / 2, diameter, diameter);
-        g.setColour(grey(26));
-        g.fillEllipse(x - 2.5f, y - 2.5f, 5, 5);
-        g.setColour(grey(off ? 132 : 239));
-        g.fillRoundedRectangle(readout, 4);
-        text(g, juce::String(hz, 1) + " Hz", readout, 15, 20, juce::Justification::centred, true);
+        g.setColour(dark);
+        g.fillEllipse(x - diameter / 2 + 1.6f, y - diameter / 2 + 1.6f, diameter - 3.2f, diameter - 3.2f);
+        text(g, juce::String(hz, 1), {x - 47, 434, 62, 30}, 27, off ? 137 : 249,
+             juce::Justification::centredRight, digits, .035f);
+        text(g, "Hz", {x + 23, 438, 27, 24}, 18, off ? 108 : 168, juce::Justification::centredLeft);
     }
     void endDrag() {
         if (dragging) {

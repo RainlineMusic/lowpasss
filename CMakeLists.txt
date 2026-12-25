@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(lowpasss VERSION 0.4.0 LANGUAGES C CXX)
+project(lowpasss VERSION 0.5.0 LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 enable_testing()
@@ -35,5 +35,8 @@ juce_add_plugin(lowpasss
 target_sources(lowpasss PRIVATE Source/Processor.cpp Source/Editor.cpp)
 target_compile_definitions(lowpasss PUBLIC
     JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_VST3_CAN_REPLACE_VST2=0)
-target_link_libraries(lowpasss PRIVATE juce::juce_audio_processors juce::juce_opengl juce::juce_dsp
+juce_add_binary_data(LowpasssFonts NAMESPACE LowpasssFonts HEADER_NAME LowpasssFonts.h
+    SOURCES Assets/ManropeMedium.ttf Assets/ManropeBold.ttf Assets/ManropeExtraBold.ttf Assets/OFL.txt)
+set_target_properties(LowpasssFonts PROPERTIES POSITION_INDEPENDENT_CODE ON)
+target_link_libraries(lowpasss PRIVATE LowpasssFonts juce::juce_audio_processors juce::juce_opengl juce::juce_dsp
     PUBLIC juce::juce_recommended_config_flags)
