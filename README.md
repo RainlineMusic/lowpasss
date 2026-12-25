@@ -14,7 +14,7 @@ The response depends on the material. The slope is a first-octave target, not a 
 
 ## Compatibility
 
-Windows x64 VST3 uses OpenGL for presentation. Universal macOS VST3 and AU use JUCE's CoreGraphics and CAMetalLayer renderer with native fallback if Metal is unavailable. The analyzer runs outside the audio callback.
+Windows x64 VST3 uses OpenGL for presentation. Universal macOS VST3 and AU (deployment target 11.0) use JUCE's CoreGraphics and CAMetalLayer renderer with native fallback if Metal is unavailable. The analyzer runs outside the audio callback.
 
 Older projects retain the cutoff and bypass. Stored slope choices are ignored. Projects with 12 or 36 dB/oct now use 45 ms and will sound different. Keep a copy of the previous plug-in and project if exact recall is needed. The plug-in identifier is unchanged.
 
@@ -28,7 +28,7 @@ cmake --build build --config Release --target dsp_test lowpasss_VST3 --parallel 
 ctest --test-dir build -C Release --output-on-failure
 ```
 
-On macOS add the lowpasss_AU target. Binaries land in build/lowpasss_artefacts/Release. The GitHub Actions workflow builds both platforms, exercises VST3 loading and state recall, checks AU editor lifetime and validates the AU. Native tests use the architecture of the runner. macOS CI signs ad hoc only. Distribution signing and notarization are separate release steps.
+On macOS add the lowpasss_AU target. Binaries land in build/lowpasss_artefacts/Release. The GitHub Actions workflow builds both platforms, exercises VST3 loading and state recall, checks AU editor lifetime and validates the AU. Native tests use the architecture of the runner. The AU editor check also runs under Rosetta where available. macOS CI signs ad hoc only. Distribution signing and notarization are separate release steps.
 
 For portable DSP tests use -DDSP_ONLY=ON and build dsp_test. The repository includes the coefficient bank. Regenerate it with python tools/design.py using NumPy and SciPy. Small numeric variations between solvers are expected.
 
