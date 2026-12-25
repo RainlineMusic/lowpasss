@@ -70,7 +70,42 @@ static void testMode(int sr, int mode) {
             check(std::abs(octave - 26.47) < .15, "Legacy response");
     }
 }
+// Project the settled output onto the input lines over an integer second.
+// Slow beats must not trigger transient protection, even with a sustained treble tone.
+static void checkBeats(int mode, int first, int second, bool treble = false) {
+    constexpr int sr = 48000;
+    LowCut cut;
+    cut.prepare(sr, mode);
+    const int frequencies[] = {first, second, 997};
+    const int count = treble ? 3 : 2;
+    double re[3]{}, im[3]{}, energy = 0;
+    for (int i = 0; i < 2 * sr; ++i) {
+        const double phase = 6.283185307179586 * i / sr;
+        double x = 0;
+        for (int k = 0; k < count; ++k)
+            x += (k == 2 ? .025 : .47) * std::cos(phase * frequencies[k]);
+        const double y = cut.next({float(x), float(x)}, 30.f, false).l;
+        if (i < sr)
+            continue;
+        energy += y * y;
+        for (int k = 0; k < count; ++k) {
+            re[k] += y * std::cos(phase * frequencies[k]);
+            im[k] += y * std::sin(phase * frequencies[k]);
+        }
+    }
+    double wanted = 0;
+    for (int k = 0; k < count; ++k)
+        wanted += (re[k] * re[k] + im[k] * im[k]) * 2 / sr;
+    check(wanted > 0 && energy - wanted < 1.e-6 * wanted, "Excess modulation on sustained bass tones");
+}
 int main() {
+    for (int mode = 0; mode < 3; ++mode) {
+        checkBeats(mode, 17, 31);
+        checkBeats(mode, 25, 31);
+        checkBeats(mode, 25, 31, true);
+        checkBeats(mode, 41, 47);
+        checkBeats(mode, 45, 55);
+    }
     std::mt19937 rng(982);
     for (int sr : {32000, 44100, 48000, 88200, 96000, 176400, 192000}) {
         for (int mode = 0; mode < 3; ++mode)

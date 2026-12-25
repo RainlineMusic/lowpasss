@@ -20,7 +20,7 @@ inline float smooth(float x) {
     x = std::clamp(x, 0.f, 1.f);
     return x * x * (3 - 2 * x);
 }
-// Mode indices match the persisted Slope choice. Preserve mode 1 sample-for-sample.
+// Mode indices match the persisted Slope choice.
 inline constexpr std::array<int, 3> delayMs{35, 45, 70};
 inline int delaySamples(double rate, int mode) {
     return static_cast<int>(std::lround((rate * delayMs[mode]) / 1000.));
@@ -46,7 +46,7 @@ class LowCut {
     int activeHistory = history;
     struct Frame {
         Pair mean{}, low{}, filtered{}, b{};
-        float energy{}, peak{}, limit = 1, onset{}, strength{};
+        float energy{}, peak{}, limit = 1, predicted = 1, onset{}, strength{};
     };
     std::array<Frame, capacity> frames{};
     std::vector<Pair> audio;
@@ -109,6 +109,39 @@ class LowCut {
         }
     }
     static constexpr float hold = 21;
+    // Slow beating can have high energy contrast without an attack. Compare
+    // fourth differences over adjacent 16 ms windows at the analysis rate.
+    bool hasAttackDetail(int end) {
+        float total = 0, change = 0, previous = 0;
+        auto detail = [&](int i) {
+            return (at(i).mean + at(i - 4).mean) - (at(i - 1).mean + at(i - 3).mean) * 4.f +
+                   at(i - 2).mean * 6.f;
+        };
+        for (int i = end - 31; i <= end; ++i) {
+            auto v = detail(i);
+            change += v.power();
+            previous += detail(i - 32).power();
+            total += at(i).energy;
+        }
+        // Reject sustained upper partials: stationary sinusoids obey a two-pole recurrence
+        // regardless of the initial phase or frequency.
+        if (change <= .001f * total)
+            return false;
+        if (change > 2.f * previous)
+            return true;
+        float xx = 0, xy = 0, yy = 0;
+        Pair a = detail(end - 33), b = detail(end - 32);
+        for (int i = end - 31; i <= end; ++i) {
+            auto c = detail(i);
+            auto d = a + c;
+            xx += b.power();
+            yy += d.power();
+            xy += .5f * (b.l * d.l + b.r * d.r);
+            a = b;
+            b = c;
+        }
+        return (yy - xy * xy / std::max(xx, 1.e-25f)) > total * .001f;
+    }
     // Aggregate pairs of frames for a 1 ms onset clock. The shorter
     // confirmation window leaves enough time to stop cross-attack leakage.
     void detect() {
@@ -140,7 +173,7 @@ class LowCut {
             return;
         for (int i = -8; i <= 8; ++i)
             curvature += (mean(centre + i - 1) + mean(centre + i + 1) - mean(centre + i) * 2).power();
-        if (curvature < .0055f * top)
+        if (curvature < .0055f * top || (top < 1000.f * base && !hasAttackDetail(-4)))
             return;
         for (int i = -32; i < -7; ++i)
             if (at(2 * (centre + i) - 1).onset > 0 && at(2 * (centre + i) - 1).strength > .33f * top)
@@ -158,7 +191,7 @@ class LowCut {
         float protect = 0;
         int boundary = lead + 1;
         float gate = 1;
-        for (int i = -48; i <= lead; ++i) {
+        for (int i = -48; i <= std::min(lead, -t); ++i) {
             auto onset = at(t + i).onset;
             if (onset <= 0)
                 continue;
@@ -179,7 +212,8 @@ class LowCut {
             float detail = 0;
             for (int i = -19; i <= 0; ++i)
                 detail += (at(i).mean + at(i - 4).mean - at(i - 2).mean * 2).power();
-            if (now > 1.e-9f && now > 3.f * past && detail > .0025f * now) {
+            if (now > 1.e-9f && now > 3.f * past && detail > .0025f * now &&
+                (now >= 1000.f * past || hasAttackDetail(0))) {
                 float guard = smooth((now - 3.f * past) / (.52f * now));
                 int pos = 0;
                 for (int i = -20; i < 0; ++i)
@@ -192,7 +226,8 @@ class LowCut {
             }
         }
         Pair sub{};
-        for (int i = -lead; i <= activeHistory; ++i)
+        // For preview only, omit future taps beyond the newest filtered frame.
+        for (int i = std::max(-lead, t + 3); i <= activeHistory; ++i)
             sub = sub + at(t - i).filtered * (taps[i + lead] * (i <= -boundary ? gate : 1.f));
         return sub * (1 - protect);
     }
@@ -218,6 +253,32 @@ class LowCut {
         auto bound = [&](int n) { return std::min({at(n - 1).limit, at(n).limit, at(n + 1).limit}); };
         float left = .5f * (bound(j - 1) + bound(j));
         float right = .5f * (bound(j) + bound(j + 1));
+
+        // Preview the correction inside the existing delay. A tapered bound
+        // softens changes near peaks. It can only tighten the exact limits.
+        const int rad = mode == 2 ? 5 : 8;
+        const int future = j + rad;
+        const Pair approx = estimate(future);
+        auto &early = at(future);
+        float forecast = 1;
+        if (early.peak + approx.peak() > p) {
+            for (int i = 0; i < hop; ++i) {
+                auto v = sample(future, i);
+                forecast = std::min({forecast, ceiling(v.l, approx.l, p), ceiling(v.r, approx.r, p)});
+            }
+        }
+        early.predicted = forecast;
+        auto edgeLimit = [&](int n) {
+            float a = 1;
+            for (int i = j - rad; i <= future; ++i) {
+                float w = smooth(float(i < n ? n - i - 1 : i - n) / rad);
+                float v = i > t ? at(i).predicted : at(i).limit;
+                a = std::min(a, v + (1.f - v) * w);
+            }
+            return a;
+        };
+        left = std::min(left, edgeLimit(j));
+        right = std::min(right, edgeLimit(j + 1));
 
         for (int i = 0; i < hop; ++i) {
             float u = (i + .5f) / hop;

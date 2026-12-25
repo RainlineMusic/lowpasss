@@ -1,6 +1,6 @@
 # lowpasss
 
-Rainline Music · 0.6.0 · experimental subsonic high-pass for mono and stereo masters
+Rainline Music · 0.6.1 · experimental subsonic high-pass for mono and stereo masters
 
 Drag the line or click the graph to choose the cutoff from 5 to 80 Hz. Double-click to return to 25 Hz. The wheel and arrow keys step by 1 Hz. Hold Shift for fine adjustment. The power icon and B toggle bypass. Frequency and bypass support host automation.
 
@@ -12,13 +12,15 @@ Drag the short horizontal bar on the rising curve up to soften the slope or down
 | 24 dB/oct | 45 ms | 1985 | 2160 | 26.47 dB |
 | 36 dB/oct | 70 ms | 3087 | 3360 | 35.85 dB |
 
-The labels describe nominal profiles. The 24 setting retains the 0.5.0 algorithm and is used for existing projects by default. Actual slopes vary with frequency. Changing modes updates host latency, so the slope is a manual choice. The plugin keeps all three processing histories warm and crossfades over 5 ms. A host may briefly resynchronise during a change. For null tests, select the mode before playback and verify that the host has applied delay compensation. Compare identical renders at unity gain without dithering. Bypass should null after alignment. In active mode the local peak and attack protection can leave low-level broadband differences.
+The labels describe nominal profiles. The 24 setting retains the 0.5.0 nominal response and is used for existing projects by default. Actual slopes vary with frequency. Changing modes updates host latency, so the slope is a manual choice. The plugin keeps all three processing histories warm and crossfades over 5 ms. A host may briefly resynchronise during a change. For null tests, select the mode before playback and verify that the host has applied delay compensation. Compare identical renders at unity gain without dithering. Bypass should null after alignment. In active mode the local peak and attack protection can leave low-level broadband differences.
 
 The grey and white spectra show the aligned input and output from 5 to 120 Hz. The thin white curve is the nominal response. The actual attenuation depends on the audio. The OpenGL-backed editor uses custom drawing throughout. Spectrum FFTs run outside the audio callback.
 
 ## Processing
 
 A 2 kHz analysis path estimates the subsonic correction with an asymmetric FIR. The dry path stays at full sample rate. The FIR uses 31, 41 or 66 ms of lookahead and up to 280 ms of history. A fifth-order sinc decimator and cubic interpolation handle rate conversion. Frequency changes interpolate precomputed coefficients. The steep profile uses a finer grid at 5–10 Hz. The graph shows the smooth design target. Expect deviations near the bottom of the range and on transients.
+
+Version 0.6.1 rejects slow bass beating and checks for a sustained upper tone before engaging attack protection. A short preview inside the existing latency smooths changes in peak protection. Both protections remain signal-dependent and can produce intermodulation.
 
 Strong onsets reduce the influence of future samples. This can leave more sub energy near attacks. Pre-ringing remains possible on complex material. Stereo-linked peak protection scales only the correction. For input within full scale it allows up to about 0.15 dB of local sample peak growth, capped at 0 dBFS. It does not control intersample peaks or repair existing overs.
 
