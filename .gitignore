@@ -1,0 +1,8 @@
+/build*/
+/out/
+/JUCE/
+.vs/
+.DS_Store
+*.user
+*.wav
+__pycache__/
