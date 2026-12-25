@@ -98,7 +98,28 @@ static void checkBeats(int mode, int first, int second, bool treble = false) {
         wanted += (re[k] * re[k] + im[k] * im[k]) * 2 / sr;
     check(wanted > 0 && energy - wanted < 1.e-6 * wanted, "Excess modulation on sustained bass tones");
 }
+// An isolated treble hit over steady sub-bass must not open the cut.
+static void checkBassContinuity() {
+    constexpr int sr = 48000;
+    LowCut bass, hits, mix;
+    double sum = 0;
+    for (auto *cut : {&bass, &hits, &mix})
+        cut->prepare(sr, 1);
+    auto render = [](LowCut &cut, float x) { return cut.next({x, x}, 30.f, false).l; };
+    for (int i = 0; i < 2 * sr; ++i) {
+        double t = double(i) / sr;
+        double u = double(i % (sr / 4)) / sr;
+        double env = .5 - .5 * std::cos(3.141592653589793 * std::clamp(std::min(u, .012 - u) / .002, 0., 1.));
+        float a = float(.1 * std::cos(6.283185307179586 * 19 * t));
+        float b = float(.84 * env * std::cos(6.283185307179586 * 1000 * t));
+        const double err = render(mix, a + b) - render(bass, a) - render(hits, b);
+        if (i >= sr)
+            sum += err * err;
+    }
+    check(sum / sr < 1.e-7, "Treble bursts modulate steady sub-bass");
+}
 int main() {
+    checkBassContinuity();
     for (int mode = 0; mode < 3; ++mode) {
         checkBeats(mode, 17, 31);
         checkBeats(mode, 25, 31);

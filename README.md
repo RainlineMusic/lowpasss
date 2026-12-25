@@ -20,7 +20,7 @@ The grey and white spectra show the aligned input and output from 5 to 120 Hz. T
 
 A 2 kHz analysis path estimates the subsonic correction with an asymmetric FIR. The dry path stays at full sample rate. The FIR uses 31, 41 or 66 ms of lookahead and up to 280 ms of history. A fifth-order sinc decimator and cubic interpolation handle rate conversion. Frequency changes interpolate precomputed coefficients. The steep profile uses a finer grid at 5–10 Hz. The graph shows the smooth design target. Expect deviations near the bottom of the range and on transients.
 
-Version 0.6.1 rejects slow bass beating and checks for a sustained upper tone before engaging attack protection. A short preview inside the existing latency smooths changes in peak protection. Both protections remain signal-dependent and can produce intermodulation.
+Version 0.6.1 rejects slow bass beating and checks for a sustained upper tone before engaging attack protection. If the bass note continues under a high-frequency hit, a separate continuity test can keep the cut engaged. A short preview inside the existing latency smooths changes in peak protection. Both protections remain signal-dependent and can produce intermodulation.
 
 Strong onsets reduce the influence of future samples. This can leave more sub energy near attacks. Pre-ringing remains possible on complex material. Stereo-linked peak protection scales only the correction. For input within full scale it allows up to about 0.15 dB of local sample peak growth, capped at 0 dBFS. It does not control intersample peaks or repair existing overs.
 

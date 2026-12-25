@@ -45,7 +45,7 @@ class LowCut {
     float frameScale = 1, frequency = 0;
     int activeHistory = history;
     struct Frame {
-        Pair mean{}, low{}, filtered{}, b{};
+        Pair mean{}, low{}, filtered{}, bass{}, b{};
         float energy{}, peak{}, limit = 1, predicted = 1, onset{}, strength{};
     };
     std::array<Frame, capacity> frames{};
@@ -109,6 +109,28 @@ class LowCut {
         }
     }
     static constexpr float hold = 21;
+    // A treble attack over a continuous bass note should not duck the
+    // subsonic correction. Use a smoothed bass track and require the
+    // same sinusoidal recurrence before and across the candidate attack.
+    bool continuousBass() {
+        auto bass = [&](int i) { return at(i).bass; };
+        // Fit a single coefficient to the earlier 16 ms. A sinusoid
+        // satisfies x[n] + x[n-2D] = 2 cos(wD) x[n-D].
+        float xx = 0, xy = 0, yy = 0;
+        for (int i = -67; i <= -36; i += 2) {
+            auto a = bass(i) + bass(i - 16), b = bass(i - 8);
+            xx += b.power();
+            yy += a.power();
+            xy += .5f * (a.l * b.l + a.r * b.r);
+        }
+        if (xx < 1.e-10f || xy < 0 || yy - xy * xy / xx > .0008f * xx)
+            return false;
+        const float coef = std::min(2.f, xy / xx);
+        float err = 0;
+        for (int i = -35; i <= -3; i += 2)
+            err += (bass(i) + bass(i - 16) - bass(i - 8) * coef).power();
+        return err < .008f * xx;
+    }
     // Slow beating can have high energy contrast without an attack. Compare
     // fourth differences over adjacent 16 ms windows at the analysis rate.
     bool hasAttackDetail(int end) {
@@ -173,7 +195,7 @@ class LowCut {
             return;
         for (int i = -8; i <= 8; ++i)
             curvature += (mean(centre + i - 1) + mean(centre + i + 1) - mean(centre + i) * 2).power();
-        if (curvature < .0055f * top || (top < 1000.f * base && !hasAttackDetail(-4)))
+        if (curvature < .0055f * top || (top < 1000.f * base && !hasAttackDetail(-4)) || continuousBass())
             return;
         for (int i = -32; i < -7; ++i)
             if (at(2 * (centre + i) - 1).onset > 0 && at(2 * (centre + i) - 1).strength > .33f * top)
@@ -213,7 +235,7 @@ class LowCut {
             for (int i = -19; i <= 0; ++i)
                 detail += (at(i).mean + at(i - 4).mean - at(i - 2).mean * 2).power();
             if (now > 1.e-9f && now > 3.f * past && detail > .0025f * now &&
-                (now >= 1000.f * past || hasAttackDetail(0))) {
+                (now >= 1000.f * past || hasAttackDetail(0)) && !continuousBass()) {
                 float guard = smooth((now - 3.f * past) / (.52f * now));
                 int pos = 0;
                 for (int i = -20; i < 0; ++i)
@@ -233,6 +255,11 @@ class LowCut {
     }
     void tick() {
         analyse();
+        // Cache a triangular average solely for the bass continuity test.
+        Pair sum{};
+        for (int k = 0; k < 23; ++k)
+            sum = sum + at(-3 - k).filtered * float(12 - std::abs(11 - k));
+        at(-3).bass = sum * (1.f / 144.f);
         detect();
 
         const int t = -delay;
