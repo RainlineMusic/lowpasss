@@ -2,6 +2,7 @@ name: Build ibenji sauce
 on: [push, workflow_dispatch]
 permissions:
   contents: read
+  actions: read
 jobs:
   build:
     if: ${{ !contains(github.event.head_commit.message, '[mac-only]') }}
@@ -27,6 +28,7 @@ jobs:
       - run: python -m pip install numpy==2.2.6 pedalboard==0.9.26
       - run: python tests/HostTest.py "build/lowpasss_artefacts/Release/VST3/ibenji sauce.vst3"
   mac:
+    if: ${{ !contains(github.event.head_commit.message, '[au-check]') }}
     runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
@@ -86,8 +88,32 @@ jobs:
         run: |
           mkdir -p "$HOME/Library/Audio/Plug-Ins/Components"
           ditto "build/lowpasss_artefacts/Release/AU/ibenji sauce.component" "$HOME/Library/Audio/Plug-Ins/Components/ibenji sauce.component"
+          killall -9 AudioComponentRegistrar || true
           for attempt in 1 2 3 4 5; do
-            if auval -v aufx LpsS RlnM; then exit 0; fi
             sleep 3
+            if auval -v aufx LpsS RlnM; then exit 0; fi
+          done
+          exit 1
+  validate-installed-au:
+    if: ${{ contains(github.event.head_commit.message, '[au-check]') }}
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ibenji-sauce-macOS-universal
+          run-id: 51857266727
+          github-token: ${{ github.token }}
+      - name: Validate the packaged Audio Unit
+        run: |
+          folder="$HOME/Library/Audio/Plug-Ins/Components"
+          mkdir -p "$folder"
+          ditto -x -k "ibenji sauce.component.zip" "$folder"
+          codesign --verify --deep --strict --verbose=2 "$folder/ibenji sauce.component"
+          killall -9 AudioComponentRegistrar || true
+          sleep 4
+          for attempt in 1 2 3 4 5; do
+            auval -a | grep -i 'ibenji' || true
+            if auval -v aufx LpsS RlnM; then exit 0; fi
+            sleep 5
           done
           exit 1
