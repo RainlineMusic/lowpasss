@@ -6,8 +6,8 @@ namespace lowpasss {
 // The audio thread only feeds the low-rate stereo FIFO. Everything below runs
 // on the editor thread, including the time-based release when the host stops.
 class Spectrum {
-    static constexpr int fftSize = 2048, windowSize = 768;
-    juce::dsp::FFT fft{11};
+    static constexpr int fftSize = 4096, windowSize = 1024;
+    juce::dsp::FFT fft{12};
     std::array<SpectrumSample, windowSize> ring{};
     std::array<float, fftSize * 2> tmp{};
     std::array<float, windowSize> window{};
@@ -80,6 +80,7 @@ class Spectrum {
                     }
                 }
             }
+            Trace targets{};
             auto &out = trace ? after : before;
             for (int j = 0; j <= points; ++j) {
                 float target = floorDb;
@@ -92,13 +93,26 @@ class Spectrum {
                                      10 * Meter::stages * std::log10(1 + f * f);
                     target = std::clamp(db, floorDb, 12.f);
                 }
-                // Follow attacks promptly. Limit the initial downward velocity
-                // and ease into the new level instead of snapping to silence.
+                targets[j] = target;
+            }
+            // Smooth the drawn envelope in log-frequency, leaving audio untouched.
+            for (int j = 0; j <= points; ++j) {
+                float target = floorDb;
+                if (remaining) {
+                    float sum = 0.f;
+                    for (int k = -7; k <= 7; ++k)
+                        sum += (8 - std::abs(k))*targets[std::clamp(j+k,0,points)];
+                    target = sum / 64.f;
+                }
                 float &current = out[j];
                 const float delta = target - current;
                 if (std::abs(delta) > .02f) {
                     redraw |= current > -88.f || target > -88.f;
-                    current += delta > 0 ? delta * attack : std::max(-(remaining ? 98.f : 190.f) * dt, delta * release);
+                    // Constant dB/s on every bin leaves a flat moving shelf after kicks.
+                    if (remaining)
+                        current += delta * (delta > 0 ? attack : release);
+                    else
+                        current += std::max(-190.f * dt, delta * release);
                 } else
                     current = target;
             }

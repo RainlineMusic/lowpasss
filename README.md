@@ -1,8 +1,8 @@
 # ibenji sauce
 
-Rainline Music · 1.0.1 · Adaptive subsonic high-pass for mono and stereo.
+Rainline Music · 1.0.2 · Adaptive subsonic high-pass for mono and stereo.
 
-The only parameters are Frequency (5–80 Hz in 0.1 Hz steps, default 25 Hz) and Bypass. Drag the line or click on the graph. Use Shift to drag with finer control. The wheel and left/right keys move by 1 Hz, or 0.1 Hz with Shift. Double-click the graph to return to 25 Hz. The power icon and B toggle bypass. The display spans 5–120 Hz. Grey is the aligned input, white is the output. The thin line shows a straight nominal slope with a rounded transition. Remove the older lowpasss bundles before installing this update because they share the same plug-in IDs.
+The only parameters are Frequency (5–80 Hz in 0.1 Hz steps, default 25 Hz) and Bypass. Drag the line or click on the graph. Use Shift to drag with finer control. The wheel and left/right keys move by 1 Hz, or 0.1 Hz with Shift. Double-click the frequency to type a value with a decimal point or comma. Press Enter to apply or Escape to cancel. Resizing is shared between instances and saved on this computer. Double-click the graph to return to 25 Hz. The power icon and B toggle bypass. The display spans 5–120 Hz. Grey is the aligned input, white is the output. The thin line shows a straight nominal slope with a rounded transition. Remove the older lowpasss bundles before installing this update because they share the same plug-in IDs.
 
 ## Audio
 

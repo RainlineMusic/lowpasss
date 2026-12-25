@@ -27,7 +27,7 @@ jobs:
       - run: python -m pip install numpy==2.2.6 pedalboard==0.9.26
       - run: python tests/HostTest.py "build/lowpasss_artefacts/Release/VST3/ibenji sauce.vst3"
   mac:
-    runs-on: macos-26
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
       - run: cmake -S . -B build -G Xcode -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 "-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64"
@@ -67,11 +67,11 @@ jobs:
           xcrun clang++ -arch arm64 -arch x86_64 -std=c++20 -fobjc-arc -framework Cocoa -framework QuartzCore -framework Metal -framework AudioToolbox -framework AudioUnit tests/MacEditorTest.mm -o MacEditorTest
           au="$PWD/build/lowpasss_artefacts/Release/AU/ibenji sauce.component"
           ./MacEditorTest "$au"
-          if /usr/bin/arch -x86_64 /usr/bin/true 2>/dev/null; then
+          if [[ "$(uname -m)" == arm64 ]] && /usr/bin/arch -x86_64 /usr/bin/true 2>/dev/null; then
             echo "Testing x86_64 AU in Rosetta"
             /usr/bin/arch -x86_64 ./MacEditorTest "$au"
           else
-            echo "Rosetta unavailable, only native AU tested"
+            echo "Only native AU tested on this machine"
           fi
       - uses: actions/setup-python@v5
         if: ${{ !cancelled() && steps.pack.outcome == 'success' }}

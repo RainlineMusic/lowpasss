@@ -50,6 +50,91 @@ class Editor final : public juce::AudioProcessorEditor, private juce::Timer {
                                                                 LowpasssFonts::ManropeBold_ttfSize);
     const Face brand = juce::Typeface::createSystemTypefaceFor(LowpasssFonts::ManropeExtraBold_ttf,
                                                                LowpasssFonts::ManropeExtraBold_ttfSize);
+    juce::TextEditor input;
+    bool editing = false, sizing = true, dirtySize = false;
+    int seenWidth = 0;
+    double saveAfter = 0, pollAfter = 0;
+    // Editors share the message thread. The file also covers other host processes.
+    static int& sharedWidth() {
+        static int value = 0;
+        return value;
+    }
+    static juce::File sizeFile() {
+        auto root = juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory);
+       #if JUCE_MAC
+        root = root.getChildFile("Application Support");
+       #endif
+        return root.getChildFile("Rainline Music/ibenji sauce/window-width.txt");
+    }
+    static int readWidth() {
+        const int w = sizeFile().loadFileAsString().getIntValue();
+        return w >= 640 && w <= 3840 ? w : 0;
+    }
+    void saveWidth() {
+        if (dirtySize && sharedWidth() == seenWidth) {
+            auto f = sizeFile();
+            if (f.getParentDirectory().createDirectory().wasOk())
+                f.replaceWithText(juce::String(seenWidth));
+        }
+        dirtySize = false;
+    }
+    void applyWidth(int saved) {
+        const auto& displays = juce::Desktop::getInstance().getDisplays();
+        auto* display = getPeer() ? displays.getDisplayForRect(getScreenBounds()) : displays.getPrimaryDisplay();
+        const auto area = display ? display->userBounds.toNearestInt() : juce::Rectangle<int>(0, 0, 1920, 1080);
+        const int maxWidth = std::clamp(std::min(area.getWidth()-32, (area.getHeight()-72)*16/9),640,3840);
+        const int w = std::clamp(saved ? saved : juce::roundToInt(area.getHeight() * .55f / 9.f) * 16,640,maxWidth);
+        seenWidth = saved;
+        sizing = true;
+        setSize(w, juce::roundToInt(w * 9.f / 16.f));
+        sizing = false;
+    }
+    void syncWidth(double now) {
+        if (dirtySize && now >= saveAfter)
+            saveWidth();
+        if (now >= pollAfter && !dirtySize) {
+            pollAfter = now + .6;
+            // Do not read an older on-disk width during another editor's drag.
+            if (now >= lastResize() + .5) {
+                if (int w = readWidth())
+                    sharedWidth() = w;
+            }
+        }
+        if (seenWidth != sharedWidth()) {
+            dirtySize = false;
+            applyWidth(sharedWidth());
+        }
+    }
+    static double& lastResize() {
+        static double t = 0;
+        return t;
+    }
+    void positionInput() {
+        const float k = scale();
+        const auto mid = labelAt(cutoffX()).getCentreX();
+        const float inset = p.frequency->get() < 10 ? 6.5f : 0.f;
+        input.setBounds(Rect((mid-51-inset)*k,479*k,69*k,40*k).toNearestInt());
+        input.applyFontToAllText(juce::Font(juce::FontOptions(digits).withHeight(30*k)).withExtraKerningFactor(.012f));
+    }
+    void beginEntry() {
+        endDrag();
+        editing = true;
+        input.setText(juce::String(p.frequency->get(),1),false);
+        positionInput();
+        input.setVisible(true);
+        if (isShowing()) input.grabKeyboardFocus();
+        input.selectAll();
+        repaint();
+    }
+    void finishEntry(bool commit) {
+        if (!editing) return;
+        editing = false;
+        const auto value = input.getText().replaceCharacter(',', '.');
+        input.setVisible(false);
+        if (commit && value.containsAnyOf("0123456789") && value.retainCharacters(".").length() <= 1)
+            change(value.getFloatValue());
+        repaint();
+    }
     void text(juce::Graphics &g, const juce::String &s, Rect box, float size, int shade,
               int align = juce::Justification::centred, Face face = {}, float spacing = 0.f) const {
         g.setColour(grey(shade));
@@ -176,7 +261,8 @@ class Editor final : public juce::AudioProcessorEditor, private juce::Timer {
         const float mid = labelAt(x).getCentreX();
         const auto number = juce::String(hz, 1);
         const float inset = hz < 10 ? 6.5f : 0.f;
-        text(g, number, {mid - 49 - inset, 479, 67, 40}, 30, 147 + int(105 * enabled),
+        if (!editing)
+            text(g, number, {mid - 49 - inset, 479, 67, 40}, 30, 147 + int(105 * enabled),
              juce::Justification::centredRight, digits, .012f);
         text(g, "Hz", {mid + 26 - inset, 487, 28, 28}, 18.5f, 124 + int(54 * enabled),
              juce::Justification::centredLeft);
@@ -191,8 +277,26 @@ class Editor final : public juce::AudioProcessorEditor, private juce::Timer {
         setOpaque(true);
         setResizable(true, false);
         getConstrainer()->setFixedAspectRatio(width / height);
-        setResizeLimits(640, 360, 1920, 1080);
-        setSize((int)width, (int)height);
+        setResizeLimits(640, 360, 3840, 2160);
+        addChildComponent(input);
+        input.setMultiLine(false);
+        input.setBorder(juce::BorderSize<int>(0));
+        input.setIndents(0,0);
+        input.setJustification(juce::Justification::centredRight);
+        input.setInputRestrictions(6,"0123456789.,");
+        input.setOpaque(false);
+        for (auto id : {juce::TextEditor::backgroundColourId, juce::TextEditor::outlineColourId,
+                        juce::TextEditor::focusedOutlineColourId, juce::TextEditor::shadowColourId})
+            input.setColour(id,juce::Colours::transparentBlack);
+        input.setColour(juce::TextEditor::textColourId,grey(252));
+        input.setColour(juce::TextEditor::highlightColourId,grey(240,.23f));
+        input.setColour(juce::TextEditor::highlightedTextColourId,grey(255));
+        input.setColour(juce::CaretComponent::caretColourId,grey(245));
+        input.onReturnKey = [this]{ finishEntry(true); };
+        input.onEscapeKey = [this]{ finishEntry(false); };
+        input.onFocusLost = [this]{ finishEntry(true); };
+        if (!sharedWidth()) sharedWidth() = readWidth();
+        applyWidth(sharedWidth());
         setWantsKeyboardFocus(true);
         setTitle("ibenji sauce");
         enabled = p.bypass->get() ? 0.f : 1.f;
@@ -206,7 +310,18 @@ class Editor final : public juce::AudioProcessorEditor, private juce::Timer {
         p.meter.watching.store(true);
         startTimerHz(45);
     }
+    void resized() override {
+        if (editing) positionInput();
+        if (sizing || getWidth() < 640 || getWidth() > 3840 || std::abs(getHeight()-getWidth()*9.f/16) > 2)
+            return;
+        dirtySize = true;
+        seenWidth = sharedWidth() = getWidth();
+        lastResize() = juce::Time::getMillisecondCounterHiRes() * .001;
+        saveAfter = lastResize()+.22;
+    }
     ~Editor() override {
+        input.onFocusLost = nullptr;
+        saveWidth();
         stopTimer();
         p.meter.watching.store(false);
 #if !JUCE_MAC
@@ -221,6 +336,7 @@ class Editor final : public juce::AudioProcessorEditor, private juce::Timer {
         const auto time = juce::Time::getMillisecondCounterHiRes();
         const float dt = lastTime > 0 ? std::clamp(float((time - lastTime) * .001), .001f, .12f) : 1.f / 45;
         lastTime = time;
+        syncWidth(time * .001);
         advance(dt);
     }
     void advance(float dt) {
@@ -245,6 +361,7 @@ class Editor final : public juce::AudioProcessorEditor, private juce::Timer {
         ease(grip, lineHot || dragging);
         ease(enabled, !p.bypass->get());
         const float hz = p.frequency->get();
+        if (editing && hz != lastHz) positionInput();
         if (changed || hz != lastHz)
             repaint();
         lastHz = hz;
@@ -291,6 +408,7 @@ class Editor final : public juce::AudioProcessorEditor, private juce::Timer {
         powerHot = power.contains(pt);
         lineHot = pt.y >= 64 && (std::abs(pt.x - cutoffX()) < 11 || labelAt(cutoffX()).contains(pt));
         setMouseCursor(powerHot     ? juce::MouseCursor::PointingHandCursor
+                       : labelAt(cutoffX()).contains(pt) ? juce::MouseCursor::IBeamCursor
                        : pt.y >= 64 ? juce::MouseCursor::LeftRightResizeCursor
                                     : juce::MouseCursor::NormalCursor);
     }
@@ -299,6 +417,7 @@ class Editor final : public juce::AudioProcessorEditor, private juce::Timer {
         if (!e.mods.isLeftButtonDown())
             return;
         const auto pt = local(e.position);
+        finishEntry(true);
         if (power.contains(pt)) {
             pressed = powerHot = true;
             repaint();
@@ -307,7 +426,8 @@ class Editor final : public juce::AudioProcessorEditor, private juce::Timer {
         if (pt.y < 64)
             return;
         if (e.getNumberOfClicks() > 1) {
-            change(25);
+            if (labelAt(cutoffX()).contains(pt)) beginEntry();
+            else change(25);
             return;
         }
         dragging = true;
@@ -341,12 +461,12 @@ class Editor final : public juce::AudioProcessorEditor, private juce::Timer {
         repaint();
     }
     void mouseWheelMove(const juce::MouseEvent &e, const juce::MouseWheelDetails &w) override {
-        if (dragging || pressed || w.deltaY == 0 || local(e.position).y < 64)
+        if (editing || dragging || pressed || w.deltaY == 0 || local(e.position).y < 64)
             return;
         change(p.frequency->get() + std::copysign(e.mods.isShiftDown() ? .1f : 1.f, w.deltaY));
     }
     bool keyPressed(const juce::KeyPress &k) override {
-        if (dragging || pressed || k.getModifiers().isCommandDown() || k.getModifiers().isAltDown())
+        if (editing || dragging || pressed || k.getModifiers().isCommandDown() || k.getModifiers().isAltDown())
             return false;
         const int c = k.getKeyCode();
         if (c == juce::KeyPress::leftKey || c == juce::KeyPress::rightKey) {
