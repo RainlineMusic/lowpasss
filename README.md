@@ -1,34 +1,26 @@
 # lowpasss
 
-Rainline Music · 0.6.1 · experimental subsonic high-pass for mono and stereo masters
+Rainline Music · 1.0.0 · Adaptive subsonic high-pass for mono and stereo.
 
-Drag the line or click the graph to choose the cutoff from 5 to 80 Hz. Double-click to return to 25 Hz. The wheel and arrow keys step by 1 Hz. Hold Shift for fine adjustment. The power icon and B toggle bypass. Frequency and bypass support host automation.
+The only parameters are Frequency (5–80 Hz in 0.1 Hz steps, default 25 Hz) and Bypass. Drag the line or click on the graph. Use Shift to drag with finer control. The wheel and left/right keys move by 1 Hz, or 0.1 Hz with Shift. Double-click the graph to return to 25 Hz. The power icon and B toggle bypass. The display spans 5–120 Hz. Grey is the aligned input, white is the output. The thin line is the design target.
 
-Drag the short horizontal bar on the rising curve up to soften the slope or down to steepen it. The mouse wheel over the bar and the up/down arrows also change the slope. Double-click the bar to restore 24. Near 5 Hz the bar moves to the right of the knee. Hover to see the latency.
+## Audio
 
-| Slope | Delay | Samples at 44.1 kHz | Samples at 48 kHz | Measured change from 30 to 15 Hz at a 30 Hz cutoff |
-|---|---:|---:|---:|---:|
-| 12 dB/oct | 35 ms | 1544 | 1680 | 11.99 dB |
-| 24 dB/oct | 45 ms | 1985 | 2160 | 26.47 dB |
-| 36 dB/oct | 70 ms | 3087 | 3360 | 35.85 dB |
+One fixed 45 ms engine runs per instance. The plug-in reports the delay rounded to the nearest sample, including 1,985 samples at 44.1 kHz and 2,160 at 48 kHz. Enable host delay compensation. Bypass retains that delay with a 5 ms crossfade. For null tests compare identical undithered renders aligned at unity gain.
 
-The labels describe nominal profiles. The 24 setting retains the 0.5.0 nominal response and is used for existing projects by default. Actual slopes vary with frequency. Changing modes updates host latency, so the slope is a manual choice. The plugin keeps all three processing histories warm and crossfades over 5 ms. A host may briefly resynchronise during a change. For null tests, select the mode before playback and verify that the host has applied delay compensation. Compare identical renders at unity gain without dithering. Bypass should null after alignment. In active mode the local peak and attack protection can leave low-level broadband differences.
+The nominal 27 dB/oct profile targets a 27 dB change from the cutoff (−3.01 dB) to half the cutoff (−30.01 dB) on sustained tones. The asymmetric FIR estimates a low-frequency correction on a 2 kHz grid. It uses 41 ms of lookahead and up to 320 ms of history. The original signal stays at the session rate. Fractional cutoffs interpolate adjacent kernels. Onsets reduce the influence of future samples. Stereo-linked peak protection adjusts the correction, allowing about 0.15 dB of local sample peak growth up to full scale for inputs within full scale.
 
-The grey and white spectra show the aligned input and output from 5 to 120 Hz. The thin white curve is the nominal response. The actual attenuation depends on the audio. The OpenGL-backed editor uses custom drawing throughout. Spectrum FFTs run outside the audio callback.
+The response depends on the material. The slope is a first-octave target, not a guarantee of continued rejection at every frequency. Deep attenuation, phase near very low cutoffs and pre-ringing can vary. The adaptive stages can generate modulation products. The plug-in does not control intersample peaks or fix existing overs.
 
-## Processing
+## Compatibility
 
-A 2 kHz analysis path estimates the subsonic correction with an asymmetric FIR. The dry path stays at full sample rate. The FIR uses 31, 41 or 66 ms of lookahead and up to 280 ms of history. A fifth-order sinc decimator and cubic interpolation handle rate conversion. Frequency changes interpolate precomputed coefficients. The steep profile uses a finer grid at 5–10 Hz. The graph shows the smooth design target. Expect deviations near the bottom of the range and on transients.
+Windows x64 VST3 uses OpenGL for presentation. Universal macOS VST3 and AU use JUCE's CoreGraphics and CAMetalLayer renderer with native fallback if Metal is unavailable. The analyzer runs outside the audio callback.
 
-Version 0.6.1 rejects slow bass beating and checks for a sustained upper tone before engaging attack protection. If the bass note continues under a high-frequency hit, a separate continuity test can keep the cut engaged. A short preview inside the existing latency smooths changes in peak protection. Both protections remain signal-dependent and can produce intermodulation.
+Older projects retain the cutoff and bypass. Stored slope choices are ignored. Projects with 12 or 36 dB/oct now use 45 ms and will sound different. Keep a copy of the previous plug-in and project if exact recall is needed. The plug-in identifier is unchanged.
 
-Strong onsets reduce the influence of future samples. This can leave more sub energy near attacks. Pre-ringing remains possible on complex material. Stereo-linked peak protection scales only the correction. For input within full scale it allows up to about 0.15 dB of local sample peak growth, capped at 0 dBFS. It does not control intersample peaks or repair existing overs.
+## Build and verification
 
-The plugin reports the current mode delay rounded to the nearest sample. Enable plugin delay compensation. Bypass retains this delay and crossfades over 5 ms.
-
-## Build
-
-CMake 3.22+, C++20 and JUCE 9.0.7. CMake downloads the pinned source archive unless a local JUCE directory is present. Use Visual Studio 2022 on Windows or Xcode on macOS.
+Use CMake 3.22+, C++20 and JUCE 9.0.7. CMake downloads the pinned archive unless a JUCE source folder is present. For Windows use Visual Studio 2022 and for macOS use Xcode.
 
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
@@ -36,10 +28,8 @@ cmake --build build --config Release --target dsp_test lowpasss_VST3 --parallel 
 ctest --test-dir build -C Release --output-on-failure
 ```
 
-On macOS add the lowpasss_AU target. Binaries land in build/lowpasss_artefacts/Release. The [build workflow](https://github.com/RainlineMusic/lowpasss/actions/workflows/build.yml) packages Windows x64 VST3 on push. A manual run also builds universal macOS VST3 and AU. These builds do not include a commercial signature or notarization.
+On macOS add the lowpasss_AU target. Binaries land in build/lowpasss_artefacts/Release. The GitHub Actions workflow builds both platforms, exercises VST3 loading and state recall, checks AU editor lifetime and validates the AU. Native tests use the architecture of the runner. macOS CI signs ad hoc only. Distribution signing and notarization are separate release steps.
 
-For the portable signal tests configure with `-DDSP_ONLY=ON` and build only dsp_test. The tests cover delay alignment, bypass, impulse behaviour, cutoff calibration, alias rejection and sample peak bounds at 32, 44.1, 48, 88.2, 96, 176.4 and 192 kHz.
-
-The coefficient bank is included. To regenerate the banks, run `python tools/design.py` and `python tools/slopes.py` with NumPy and SciPy installed. Set OPENBLAS_NUM_THREADS=1 to avoid excessive threading. Small numeric differences between solvers are expected.
+For portable DSP tests use -DDSP_ONLY=ON and build dsp_test. The repository includes the coefficient bank. Regenerate it with python tools/design.py using NumPy and SciPy. Small numeric variations between solvers are expected.
 
 The editor embeds subsets of Manrope (Medium, Bold and ExtraBold). See [SIL Open Font License](Assets/OFL.txt).

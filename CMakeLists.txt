@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(lowpasss VERSION 0.6.1 LANGUAGES C CXX)
+project(lowpasss VERSION 1.0.0 LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 enable_testing()
@@ -38,5 +38,14 @@ target_compile_definitions(lowpasss PUBLIC
 juce_add_binary_data(LowpasssFonts NAMESPACE LowpasssFonts HEADER_NAME LowpasssFonts.h
     SOURCES Assets/ManropeMedium.ttf Assets/ManropeBold.ttf Assets/ManropeExtraBold.ttf Assets/OFL.txt)
 set_target_properties(LowpasssFonts PROPERTIES POSITION_INDEPENDENT_CODE ON)
-target_link_libraries(lowpasss PRIVATE LowpasssFonts juce::juce_audio_processors juce::juce_opengl juce::juce_dsp
+target_link_libraries(lowpasss PRIVATE LowpasssFonts juce::juce_audio_processors juce::juce_dsp
     PUBLIC juce::juce_recommended_config_flags)
+
+if(APPLE)
+    # JUCE's native CAMetalLayer backend with CoreGraphics rasterisation.
+    target_compile_definitions(lowpasss PUBLIC
+        JUCE_COREGRAPHICS_RENDER_WITH_MULTIPLE_PAINT_CALLS=1 USE_COREGRAPHICS_RENDERING=1)
+    target_link_libraries(lowpasss PRIVATE "-framework Metal" "-framework QuartzCore")
+else()
+    target_link_libraries(lowpasss PRIVATE juce::juce_opengl)
+endif()

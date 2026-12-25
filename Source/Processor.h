@@ -8,22 +8,24 @@ struct SpectrumSample {
 };
 struct Meter {
     static constexpr int size = 4096;
+    static constexpr int stages = 8;
+    static constexpr float poleHz = 440.f;
     std::array<SpectrumSample, size> samples{};
     juce::AbstractFifo fifo{size};
-    std::atomic<float> rate{1000};
+    std::atomic<float> rate{2400}, grace{.15f};
     std::atomic<bool> watching{false};
+    std::atomic<unsigned> generation{0};
     int decimation = 48, phase = 0;
     float alpha = 0;
-    std::array<Pair, 6> filter{};
+    bool active = false;
+    std::array<Pair, 2 * stages> filter{};
     void prepare(double sr);
     void feed(Pair dry, Pair wet) noexcept;
 };
 
-class Processor final : public juce::AudioProcessor, private juce::AudioProcessorParameter::Listener {
+class Processor final : public juce::AudioProcessor {
   public:
     Processor();
-    ~Processor() override;
-    juce::AudioParameterChoice *slope;
     juce::AudioParameterFloat *frequency;
     juce::AudioParameterBool *bypass;
     Meter meter;
@@ -50,13 +52,7 @@ class Processor final : public juce::AudioProcessor, private juce::AudioProcesso
     void setStateInformation(const void *, int) override;
 
   private:
-    // Keep each history populated to avoid an empty delay line on a mode change.
-    std::array<LowCut, 3> cuts;
-    std::array<float, 3> weights{}, startWeights{};
-    int selected = -1, fadeLeft = 0, fadeLength = 1;
-    std::atomic<double> activeRate{0};
-    void parameterValueChanged(int, float) override;
-    void parameterGestureChanged(int, bool) override {}
+    LowCut cut;
     void run(juce::AudioBuffer<float> &, bool);
 };
 } // namespace lowpasss

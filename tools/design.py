@@ -1,65 +1,98 @@
-"""Rebuild the 45 ms FIR bank offline. No Python dependencies at plugin runtime."""
+"""Offline 45 ms bank generator. Requires NumPy and SciPy, never runs inside the plugin."""
+import os
 from pathlib import Path
+import sys
+
+for env in ("OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "OMP_NUM_THREADS"):
+    os.environ[env] = "1"
+
 import numpy as np
 from scipy.optimize import least_squares
 
 
-def solve(hz, shape, grid):
-    long = shape == "extended"
-    n = np.arange(-82, 481 if long else 281)
-    f = np.linspace(0, 1000, grid)
-    z = f / hz
-    A = np.exp(-2j * np.pi * f[:, None] * n[None, :] / 2000)
-    order = 6 + 0.5 * np.clip((0.9 - z) / 0.32, 0, 1) if shape == "deep" else 6
-    target = z**order / (z**order + 0.41421356237)
-    # Magnitude accuracy plus a passband penalty on complex error.
-    wm = np.interp(z, [0,.4,.7,1,1.3,1.6,2.,3,8,20], [10,5,2,2,3,4.5,6,9,12,12])
+def target(z):
+    # z = f / cutoff. Exactly -3.0103 dB at 1 and -30.0103 dB at 1/2.
+    # Above half cutoff use a rounded knee, below it extend at 27 dB/oct.
+    k = np.sqrt(2) - 1
+    knee = np.log2((np.sqrt(2) * 10**(27 / 20) - 1) / k)
+    slope = 27 / 20 / np.log10(2)
+    return np.where(z >= .5, z**knee / (z**knee + np.sqrt(2) - 1), z**slope / np.sqrt(2))
+
+
+def solve(fc, previous):
+    # A 2 kHz correction stream with 41 ms lead and 140 or 320 ms history.
+    length = 723 if fc < 16 else 363
+    n = np.arange(length) - 82
+    # Cosine basis on the finite interval. The fixed first coefficient
+    # gives unity DC in the subtracted component, hence zero DC at output.
+    terms = int(np.ceil(max(30, fc * 2.35) * length / 1000) + 14)
+    basis = np.cos((np.arange(length) + .5)[:, None] * np.arange(terms) * np.pi / length) / length
+    f = np.r_[np.arange(0, 200, .5), np.arange(200, 1000, 3.), [fc * .25, fc * .5, fc]]
+    z = f / fc
+    a = np.exp(-2j * np.pi * f[:, None] * n[None, :] / 2000) @ basis
+    desired = target(z)
+
+    # Fit the magnitude and penalise complex error especially in the
+    # passband, allowing more phase freedom where energy is rejected.
+    wm = np.interp(z, [0,.25,.5,.75,1,1.3,1.6,2.,3,8,20], [20,12,9,3,3,5,6,9,10,12,12])
     wp = np.interp(z, [0,.4,.8,1,1.6,2,3,6,12], [.2,.15,.1,.25,.6,1,1.6,2,3])
-    wp *= {"extended": min(2.4,.15*hz), "main": 2.4, "deep": 4.8}[shape]
-    wm[0] = 200
-    if long:
-        wm += 20 * np.exp(-((f-hz)/.55)**2)
+    wp *= np.clip(fc * .15, .8, 4.)
+    wp *= 1 + np.clip((fc - 15) / 10, 0, 1) * 1.8 * np.exp(-((z - 1.12) / .52)**2)
+    wm[-3:] = [20, 300, 120]
+    wm *= 1 + np.clip((fc - 20) / 6, 0, 1) * 2 * np.clip((.7 - z) / .4, 0, 1)
+    wm[f >= 200] *= np.sqrt(6)
+    wp[f >= 200] *= np.sqrt(6)
+    matrix = np.vstack([(wp[:, None] * a).real, (wp[:, None] * a).imag])
 
-    def cost(y, jac=False):
-        response = 1 - A @ y
-        magnitude = np.sqrt(abs(response)**2 + 1.e-19)
+    def cost(v, jac=False):
+        response = 1 - a[:, 0] - a[:, 1:] @ v
+        mag = np.sqrt(abs(response)**2 + 1.e-20)
         if jac:
-            return -np.vstack([(A * (wm * response.conj() / magnitude)[:, None]).real,
-                               wp[:, None] * A.real, wp[:, None] * A.imag])
-        return np.r_[wm * (magnitude - target), wp * (response.real - target), wp * response.imag]
+            return -np.vstack([(a[:, 1:] * (wm * response.conj() / mag)[:, None]).real, matrix[:, 1:]])
+        return np.r_[wm * (mag - desired), wp * (response.real - desired), wp * response.imag]
 
-    initial = np.linalg.lstsq(np.vstack([A.real,A.imag]), np.r_[1-target,np.zeros_like(target)], rcond=None)[0]
-    b = least_squares(cost, initial, jac=lambda x: cost(x, True), max_nfev=24, ftol=1.e-6).x
-    return np.pad(b / b.sum(), (0, 563-len(b)))
-
-
-def design(hz, shape, grid):
-    try:
-        return solve(hz, shape, grid)
-    except np.linalg.LinAlgError:
-        return solve(hz, shape, grid+100)
+    if previous is None:
+        previous = np.sinc(.002 * fc * n) * fc * .001
+    v0 = 2 * length * (previous[:length] @ basis[:, 1:])
+    fit = least_squares(cost, v0, jac=lambda v: cost(v, True), method="lm", max_nfev=80, ftol=1.e-8)
+    return np.pad(basis @ np.r_[1, fit.x], (0, 723 - length))
 
 
-def row(hz):
-    if hz < 16:
-        base = design(hz, "extended", 1001)
-        if hz >= 12:
-            base = base*((16-hz)/4) + design(hz,"main",501)*((hz-12)/4)
-        return base.astype(np.float32)
-    base = design(hz,"main",601 if hz==42 else 501).astype(np.float32)
-    weight = .5 * min(1., (hz-15)/5)
-    return ((1-weight)*base + weight*design(hz,"deep",601)).astype(np.float32)
+def validate(bank):
+    assert bank.shape == (91, 723) and np.isfinite(bank).all()
+    assert np.max(abs(bank.sum(axis=1) - 1)) < 1.e-5
+    for hz in np.arange(50, 801) / 10:
+        index = 4 * (hz - 5) if hz < 10 else hz + 10
+        row = min(int(index), 89)
+        taps = bank[row] + (bank[row + 1] - bank[row]) * np.float32(index - row)
+        a = np.exp(-2j * np.pi / 2000 * hz * np.outer([.5, 1.], np.arange(len(taps)) - 82))
+        half, knee = 20 * np.log10(abs(1 - a @ taps))
+        assert abs(knee + 3.0103) < .20 and abs(knee - half - 27) < .6, (hz, half, knee)
+
+
+def write(bank, path):
+    with path.open("w", newline="\n") as out:
+        print("#pragma once\n// Generated by tools/design.py. 5 to 10 Hz in 0.25 Hz steps, then 1 Hz to 80 Hz.", file=out)
+        print("namespace lowpasss {\ninline constexpr float kernels[91][723] = {", file=out)
+        for i, row in enumerate(bank):
+            fc = 5 + i * .25 if i < 20 else i - 10
+            print(f"  {{ // {fc:g} Hz", file=out)
+            # Omit the zero suffix of shorter filters. C++ zero-initialises it.
+            length = 723 if fc < 16 else 363
+            for j in range(0, length, 10):
+                print("    " + ",".join(f"{x:.8e}f" for x in row[j:min(j+10,length)]) + ",", file=out)
+            print("  },", file=out)
+        print("};\n}", file=out)
 
 
 if __name__ == "__main__":
-    bank = np.stack([row(h) for h in range(5,81)])
-    assert np.all(np.abs(bank.sum(1)-1) < 1e-5)
-    path = Path(__file__).resolve().parents[1] / "Source" / "KernelBank.h"
-    with path.open("w", newline="\n") as out:
-        print("#pragma once\n// Generated by tools/design.py. Each row is a low-frequency correction, newest tap first.\nnamespace lowpasss {\ninline constexpr float kernels[76][563] = {", file=out)
-        for h, data in enumerate(bank, 5):
-            print("  { //", h, "Hz", file=out)
-            for i in range(0,len(data),10):
-                print("    "+",".join("0" if not x else f"{x:.8e}f" for x in data[i:i+10])+",", file=out)
-            print("  },", file=out)
-        print("};\n}", file=out)
+    # Warm starts from higher frequencies keep adjacent solutions on
+    # the same phase branch, important for fractional cutoff automation.
+    previous = None
+    data = []
+    for fc in [*range(80, 9, -1), *np.arange(9.75, 4.9, -.25)]:
+        previous = solve(fc, previous)
+        data.append(previous.astype(np.float32))
+    bank = np.stack(data[::-1])
+    validate(bank)
+    write(bank, Path(sys.argv[1]) if len(sys.argv) > 1 else Path(__file__).resolve().parents[1] / "Source" / "KernelBank.h")

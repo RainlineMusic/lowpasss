@@ -2,8 +2,6 @@
 #include <algorithm>
 #include <array>
 #include "KernelBank.h"
-#include "Bank12.h"
-#include "Bank36.h"
 #include <cmath>
 #include <vector>
 
@@ -20,26 +18,19 @@ inline float smooth(float x) {
     x = std::clamp(x, 0.f, 1.f);
     return x * x * (3 - 2 * x);
 }
-// Mode indices match the persisted Slope choice.
-inline constexpr std::array<int, 3> delayMs{35, 45, 70};
-inline int delaySamples(double rate, int mode) {
-    return static_cast<int>(std::lround((rate * delayMs[mode]) / 1000.));
-}
-inline float nominal(float f, float hz, int mode = 1) {
-    if (mode != 1)
-        return 1.f / std::sqrt(1.f + std::pow(hz / f, mode == 0 ? 4.94f : 13.f));
-    const float q = hz / f;
-    const float base = .41421356237f * q * q * q * q * q * q;
-    const float shape = .5f * std::clamp((.9f - f / hz) / .32f, 0.f, 1.f);
-    const float w = .5f * std::clamp((hz - 15.f) / 5.f, 0.f, 1.f);
-    return (1 - w) / (1 + base) + w / (1 + base * std::pow(q, shape));
+inline int delaySamples(double rate) { return static_cast<int>(std::lround((rate * 45) / 1000.)); }
+// Nominal response of the single 45 ms bank, including the knee.
+inline float nominal(float f, float hz) {
+    const float z = f / hz;
+    return z >= .5f ? 1.f / (1.f + .41421356237f * std::pow(z, -6.20985311563f))
+                    : .707106781187f * std::pow(z, 4.4846029281f);
 }
 
 // 0.5 ms analysis frames; all full-rate samples are preserved in the dry path.
 class LowCut {
     static constexpr int capacity = 768;
-    int delay = 87, lead = 82, mode = 1;
-    static constexpr int history = 480;
+    static constexpr int delay = 87, lead = 82;
+    static constexpr int history = 640;
     int pad = 0, padIndex = 0;
     std::array<Pair, 142> extra{};
     float frameScale = 1, frequency = 0;
@@ -83,26 +74,21 @@ class LowCut {
         return std::clamp((p + std::copysign(1.f, c) * x) / std::abs(c), 0.f, 1.f);
     }
 
-    std::array<float, 132 + 560 + 1> taps{};
+    std::array<float, lead + history + 1> taps{};
     // Precomputed filters live on a 2 kHz grid. Warp the requested
     // frequency for the actual integer hop, then interpolate coefficients.
     void update(float hz) {
         const float target = std::clamp(hz * frameScale, 5.f, 80.f);
         if (frequency == target)
             return;
-        frequency = frequency == 0 || std::abs(target - frequency) < .0002f
+        frequency = frequency == 0 || std::abs(target - frequency) < .0003f
                         ? target
                         : frequency + .045f * (target - frequency);
-        const float index = mode != 2          ? frequency - 5.f
-                            : frequency < 10.f ? 4.f * (frequency - 5.f)
-                                               : frequency + 10.f;
-        const int row = std::min(mode == 2 ? 89 : 74, int(index));
+        const float index = frequency < 10.f ? 4.f * (frequency - 5.f) : frequency + 10.f;
+        const int row = std::min(89, int(index));
         const float w = index - float(row);
-        activeHistory = mode == 2 ? (frequency >= 25.f ? 280 : 560) : (frequency >= 16.f ? 280 : history);
-        auto coefficients = [&](int r) -> const float * {
-            return mode == 0 ? kernels12[r] : mode == 1 ? kernels[r] : kernels36[r];
-        };
-        auto a = coefficients(row), b = coefficients(row + 1);
+        activeHistory = frequency >= 16.f ? 280 : history;
+        const auto *a = kernels[row], *b = kernels[row + 1];
         for (int i = 0; i <= lead + activeHistory; ++i) {
             const auto v = a[i];
             taps[i] = v + (b[i] - v) * w;
@@ -131,10 +117,10 @@ class LowCut {
             err += (bass(i) + bass(i - 16) - bass(i - 8) * coef).power();
         return err < .008f * xx;
     }
-    // Slow beating can have high energy contrast without an attack. Compare
-    // fourth differences over adjacent 16 ms windows at the analysis rate.
+    // Slow beating can have high energy contrast without an attack. Check
+    // fourth differences in a 16 ms window at the analysis rate.
     bool hasAttackDetail(int end) {
-        float total = 0, change = 0, previous = 0;
+        float total = 0, change = 0;
         auto detail = [&](int i) {
             return (at(i).mean + at(i - 4).mean) - (at(i - 1).mean + at(i - 3).mean) * 4.f +
                    at(i - 2).mean * 6.f;
@@ -142,15 +128,12 @@ class LowCut {
         for (int i = end - 31; i <= end; ++i) {
             auto v = detail(i);
             change += v.power();
-            previous += detail(i - 32).power();
             total += at(i).energy;
         }
         // Reject sustained upper partials: stationary sinusoids obey a two-pole recurrence
         // regardless of the initial phase or frequency.
         if (change <= .001f * total)
             return false;
-        if (change > 2.f * previous)
-            return true;
         float xx = 0, xy = 0, yy = 0;
         Pair a = detail(end - 33), b = detail(end - 32);
         for (int i = end - 31; i <= end; ++i) {
@@ -283,7 +266,7 @@ class LowCut {
 
         // Preview the correction inside the existing delay. A tapered bound
         // softens changes near peaks. It can only tighten the exact limits.
-        const int rad = mode == 2 ? 5 : 8;
+        constexpr int rad = 8;
         const int future = j + rad;
         const Pair approx = estimate(future);
         auto &early = at(future);
@@ -319,16 +302,15 @@ class LowCut {
     std::vector<Pair> output;
 
   public:
-    void prepare(double sr, int slope = 1) {
-        mode = std::clamp(slope, 0, 2);
-        delay = delayMs[mode] * 2 - 3;
-        lead = delay - 5;
+    void prepare(double sr) {
+        if (!std::isfinite(sr) || sr < 1.)
+            sr = 44100.;
         rate = float(sr);
         // Keep the frame delay below the requested sample count. Delay
         // the input by the residual so the audio and meters share PDC.
         hop = std::max(1, int(sr / 2000.));
         frameScale = float(2000. * hop / sr);
-        pad = std::clamp(delaySamples(sr, mode) - (delay + 3) * hop, 0, 140);
+        pad = std::clamp(delaySamples(sr) - (delay + 3) * hop, 0, 140);
         // Build a centred fifth-order sinc decimator once, outside processBlock.
         std::vector<double> kernel(1, 1.);
         for (int stage = 0; stage < 5; ++stage) {
@@ -357,22 +339,26 @@ class LowCut {
     int latency() const { return (delay + 3) * hop + pad; }
     Pair next(Pair x, float hz, bool bypass, Pair *aligned = nullptr) {
 
+        // A corrupt host sample should not leak into later processing blocks.
+        if (!std::isfinite(x.l))
+            x.l = 0.f;
+        if (!std::isfinite(x.r))
+            x.r = 0.f;
         if (pad) {
             std::swap(x, extra[padIndex]);
             if (++padIndex == pad)
                 padIndex = 0;
         }
         if (initial) {
-
             mix = bypass ? 0.f : 1.f;
             initial = false;
         }
         auto dry = sample(-delay - 3, pos);
         if (aligned)
             *aligned = dry;
-        float step = 200.f / rate;
+        const float step = 200.f / rate;
         mix = std::clamp(mix + (bypass ? -step : step), 0.f, 1.f);
-        auto y = mix == 1 ? output[pos] : dry + (output[pos] - dry) * mix;
+        auto y = mix == 1 ? output[pos] : mix == 0 ? dry : dry + (output[pos] - dry) * mix;
         sample(0, pos) = x;
         auto &f = at(0);
         f.peak = std::max(f.peak, x.peak());

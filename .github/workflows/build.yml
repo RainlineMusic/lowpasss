@@ -11,13 +11,19 @@ jobs:
       - run: cmake --build build --config Release --target dsp_test --parallel 3
       - run: ctest --test-dir build -C Release --output-on-failure
       - run: cmake --build build --config Release --target lowpasss_VST3 --parallel 3
+      - name: Include font licence
+        run: Copy-Item Assets/OFL.txt build/lowpasss_artefacts/Release/VST3/lowpasss.vst3/Contents/Resources/
       - uses: actions/upload-artifact@v4
         with:
           name: lowpasss-Windows-x64
           path: build/lowpasss_artefacts/Release/VST3/*.vst3/**
           if-no-files-found: error
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install numpy==2.2.6 pedalboard==0.9.26
+      - run: python tests/HostTest.py build/lowpasss_artefacts/Release/VST3/lowpasss.vst3
   mac:
-    if: github.event_name == 'workflow_dispatch'
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
@@ -25,6 +31,22 @@ jobs:
       - run: cmake --build build --config Release --target dsp_test --parallel 3
       - run: ctest --test-dir build -C Release --output-on-failure
       - run: cmake --build build --config Release --target lowpasss_VST3 lowpasss_AU --parallel 3
+      - name: Check both slices, Metal and bundle signatures
+        shell: bash
+        run: |
+          set -euo pipefail
+          for bundle in build/lowpasss_artefacts/Release/{VST3/lowpasss.vst3,AU/lowpasss.component}; do
+            binary="$bundle/Contents/MacOS/lowpasss"
+            lipo -verify_arch arm64 x86_64 "$binary"
+            otool -L "$binary" > links.txt
+            cat links.txt
+            grep -q 'Metal.framework' links.txt
+            if grep -q 'OpenGL.framework' links.txt; then exit 1; fi
+            mkdir -p "$bundle/Contents/Resources"
+            cp Assets/OFL.txt "$bundle/Contents/Resources/"
+            codesign --force --sign - --timestamp=none "$bundle"
+            codesign --verify --deep --strict --verbose=2 "$bundle"
+          done
       - name: Package macOS bundles
         run: |
           cd build/lowpasss_artefacts/Release
@@ -35,3 +57,21 @@ jobs:
           name: lowpasss-macOS-universal
           path: build/lowpasss_artefacts/Release/*.zip
           if-no-files-found: error
+      - name: Exercise AU editor lifecycle and Metal layer
+        run: |
+          xcrun clang++ -std=c++20 -fobjc-arc -framework Cocoa -framework QuartzCore -framework Metal -framework AudioToolbox -framework AudioUnit tests/MacEditorTest.mm -o MacEditorTest
+          ./MacEditorTest "$PWD/build/lowpasss_artefacts/Release/AU/lowpasss.component"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install numpy==2.2.6 pedalboard==0.9.26
+      - run: python tests/HostTest.py build/lowpasss_artefacts/Release/VST3/lowpasss.vst3
+      - name: Validate AU
+        run: |
+          mkdir -p "$HOME/Library/Audio/Plug-Ins/Components"
+          ditto build/lowpasss_artefacts/Release/AU/lowpasss.component "$HOME/Library/Audio/Plug-Ins/Components/lowpasss.component"
+          for attempt in 1 2 3; do
+            if auval -v aufx LpsS RlnM; then exit 0; fi
+            sleep 3
+          done
+          exit 1
